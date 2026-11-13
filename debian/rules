@@ -65,6 +65,7 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-set-swaybg.sh
 	bash tests/check-quick-toggles.sh
 	bash tests/check-display-keys.sh
+	bash tests/check-media-switch.sh
 	bash tests/check-sway-gtklock.sh
 	bash tests/check-i3-touchpad-gestures.sh
 	bash tests/check-i3-hide-pointer.sh
