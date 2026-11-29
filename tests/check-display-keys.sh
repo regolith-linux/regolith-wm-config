@@ -4,6 +4,8 @@
 #   line, XF86Display switches the layout too, and every key runs a command
 #   the helper accepts;
 # - the install file ships the partial and the helper;
+# - the keys are opt-in: both root configs only suggest the package and no
+#   package in debian/control depends on it or recommends it;
 # - the helper rounds logical sizes half up, closes the gap a switched-off
 #   panel leaves, adds it back at the right edge, steps scales within the
 #   stated tolerance and shows them as whole percentages;
@@ -19,6 +21,7 @@ set -eu
 HELPER=$PWD/scripts/regolith-display-key
 PARTIAL=$PWD/usr/share/regolith/common/config.d/66_display_keys
 INSTALL=$PWD/debian/regolith-wm-display-keys.install
+CONTROL=$PWD/debian/control
 SUPER=$'\xef\x85\xba'  # U+F17A, the glyph the other viewer lines use
 status=0
 fail() { echo "FAIL: $*"; status=1; }
@@ -61,6 +64,43 @@ grep -qxF "usr/share/regolith/common/config.d/66_display_keys" "$INSTALL" \
 grep -qxF "scripts/regolith-display-key usr/bin" "$INSTALL" \
   && pass "the helper is installed" || fail "$INSTALL lacks the helper"
 [ -x "$HELPER" ] && pass "the helper is executable" || fail "$HELPER is not executable"
+
+# The keys are opt-in: the root configs only suggest the package, and nothing
+# in debian/control depends on it or recommends it.
+python3 - "$CONTROL" <<'PY' || status=1
+import re, sys
+paragraphs, fields, name = {}, {}, None
+for line in open(sys.argv[1], encoding="utf-8").read().splitlines() + [""]:
+    if not line.strip():
+        if "Package" in fields:
+            paragraphs[fields["Package"]] = fields
+        fields, name = {}, None
+    elif line[0] in " \t":
+        fields[name] += " " + line.strip()
+    else:
+        name, _, value = line.partition(":")
+        fields[name] = value.strip()
+def names(paragraph, field):
+    return {re.split(r"[\s(\[<]", alt.strip(), 1)[0]
+            for item in paragraph.get(field, "").split(",")
+            for alt in item.split("|") if alt.strip()}
+bad = 0
+for root in ("regolith-i3-root-config", "regolith-sway-root-config"):
+    if "regolith-wm-display-keys" in names(paragraphs.get(root, {}), "Suggests"):
+        print(f"ok: {root} suggests regolith-wm-display-keys")
+    else:
+        print(f"FAIL: {root} does not suggest regolith-wm-display-keys")
+        bad = 1
+pulled = sorted(f"{pkg} {field}" for pkg, paragraph in paragraphs.items()
+                for field in ("Pre-Depends", "Depends", "Recommends")
+                if "regolith-wm-display-keys" in names(paragraph, field))
+if pulled:
+    print("FAIL: regolith-wm-display-keys is pulled in by: " + ", ".join(pulled))
+    bad = 1
+else:
+    print("ok: no package depends on or recommends regolith-wm-display-keys")
+sys.exit(bad)
+PY
 
 # Every command the partial runs, as the helper's arguments
 commands=$(sed -n 's/.*exec --no-startup-id regolith-display-key \(.*\)$/\1/p' "$PARTIAL" \

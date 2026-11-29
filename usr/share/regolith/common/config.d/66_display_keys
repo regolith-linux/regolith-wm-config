@@ -7,6 +7,8 @@
 # sway session), so Settings shows what they did. Each key confirms with a
 # notification (regolith-display-key). Changes last until the session ends;
 # set wm.display.persistent to true to keep them.
+# This partial comes from regolith-wm-display-keys, which the root configs only
+# suggest: a default install has none of these keys.
 set_from_resource $wm.display.persistent wm.display.persistent false
 
 ## Modify // Toggle Laptop Display // <><Ctrl> d ##

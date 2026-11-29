@@ -44,7 +44,6 @@ Depends: ${misc:Depends},
   regolith-i3-dbus-activation
 Recommends: regolith-i3-compositor,
   regolith-wm-quick-toggles,
-  regolith-wm-display-keys,
   regolith-i3-control-center-default | regolith-i3-control-center,
   regolith-i3-wallpaper-folder,
   regolith-i3-default-style,
@@ -57,6 +56,7 @@ Recommends: regolith-i3-compositor,
   regolith-i3-touchpad-gestures,
   regolith-i3-workspace-memory,
   regolith-i3-unclutter
+Suggests: regolith-wm-display-keys
 Description: Regolith i3 root config file
  Basic UI configuration for i3 based on Regolith's default style.
 
@@ -68,7 +68,6 @@ Depends: ${misc:Depends},
   regolith-sway-dbus-activation
 Recommends: regolith-sway-background,
   regolith-wm-quick-toggles,
-  regolith-wm-display-keys,
   regolith-sway-clamshell,
   regolith-sway-control-center-default | regolith-sway-control-center,
   regolith-sway-default-style,
@@ -88,6 +87,7 @@ Recommends: regolith-sway-background,
   regolith-sway-touchpad-gestures,
   regolith-sway-unclutter,
   regolith-wm-screen-recording
+Suggests: regolith-wm-display-keys
 Description: Regolith sway root config file
  Basic UI configuration for sway based on Regolith's default style.
 
@@ -577,3 +577,8 @@ Description: Display keys for i3 and sway
  screens are connected, that step the scale of the focused screen, and that
  cycle the display layout (mirror, join, external only, built-in only),
  through the display configuration service Settings uses.
+ .
+ The root configs only suggest this package, so a default install has none
+ of these keys. To enable them, install the package
+ (apt install regolith-wm-display-keys) and reload the window manager
+ config or log in again.
