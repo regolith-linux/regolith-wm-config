@@ -1,2 +1,3 @@
 scripts/regolith-set-swaybg     usr/bin
 usr/share/regolith/sway/config.d/80_swaybg
+scripts/regolith-swaybg-compose usr/libexec/regolith
