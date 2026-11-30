@@ -9,8 +9,24 @@ ifeq ($(shell . /etc/os-release && echo $$VERSION_CODENAME),bookworm)
 DH_PACKAGES := $(addprefix -N,$(shell dh_listpackages | grep '^regolith-sway-'))
 endif
 
+# The PAM conversation of the sway lock screen, a gtklock module shipped in
+# regolith-sway-gtklock, is the only compiled code
+GTKLOCK_MODULE := --sourcedirectory=src/gtklock-pam-conversation --builddirectory=debian/build-gtklock-pam-conversation --buildsystem=meson
+
 %:
 	dh $@ $(DH_PACKAGES)
+
+override_dh_auto_configure:
+	dh_auto_configure $(GTKLOCK_MODULE)
+
+override_dh_auto_build:
+	dh_auto_build $(GTKLOCK_MODULE)
+
+override_dh_auto_install:
+	dh_auto_install $(GTKLOCK_MODULE)
+
+override_dh_auto_clean:
+	dh_auto_clean $(GTKLOCK_MODULE)
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
@@ -21,5 +37,6 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-sway-screenshot-keys.sh
 	bash tests/check-i3-screenshot.sh
 	bash tests/check-sway-gsd-keys.sh
+	dh_auto_test $(GTKLOCK_MODULE)
 	bash tests/check-sway-volumectl.sh
 endif

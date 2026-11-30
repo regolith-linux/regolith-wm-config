@@ -2,10 +2,16 @@
 # Run regolith-sway-gtklock and regolith-sway-clamshell against stand-ins
 # for trawlcat, the lock screens and the other programs they call, and check
 # the arguments the lock screen gets. Run from the top of the source tree (debian/rules
-# runs it at build time).
+# runs it at build time), after the build: regolith-sway-gtklock runs with
+# the gtklock config reader that is built ($GTKLOCK_CONFIG_VALUE).
 set -eu
 
 SCRIPTS=$PWD/scripts
+CONFIG_VALUE=${GTKLOCK_CONFIG_VALUE:-debian/build-gtklock-pam-conversation/gtklock-config-value}
+if [ ! -x "$CONFIG_VALUE" ]; then
+    echo "check-sway-gtklock: no gtklock config reader at $CONFIG_VALUE: build first" >&2
+    exit 1
+fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 status=0
@@ -21,16 +27,50 @@ value=$(sed -n "s/^$1:[[:space:]]*//p" "$STUB_RESOURCES" | tail -n 1)
 if [ -n "$value" ]; then printf '%s\n' "$value"; elif [ "$#" -ge 2 ]; then printf '%s\n' "$2"; else exit 1; fi
 STUB
 
-# gtklock: log each argument on its own line, then a separator, and copy
-# the stylesheet it gets to $STUB_LOG.css
+# gtklock: log each argument on its own line, then a separator, copy the
+# stylesheet it gets to $STUB_LOG.css, and end with exit status $STUB_EXIT
+# (0 when unset). Given the PAM conversation module (a
+# pam-conversation-module.so) when $STUB_ACCEPT isn't set, it refuses it,
+# as gtklock refuses a module built for another version: it logs "refused"
+# after the arguments and ends with exit status 1. With --help, as when regolith-sway-gtklock asks whether
+# gtklock accepts the module, it only adds a line to $STUB_LOG.probes, and
+# accepts the module when $STUB_ACCEPT is set (or ends with exit status
+# $STUB_HELP_EXIT, when set). With $STUB_WAIT set, it creates that file and
+# stays, as a lock does, until SIGTERM, which it logs. --version prints
+# gtklock's version, $STUB_VERSION (gtklock v4.0.0 when unset).
 cat > "$WORK/bin/gtklock" <<'STUB'
 #!/bin/sh
+if [ "$*" = --version ]; then
+    printf '%s\n' "${STUB_VERSION-gtklock v4.0.0}"
+    exit
+fi
+for arg in "$@"; do
+    if [ "$arg" = --help ]; then
+        echo probe >> "$STUB_LOG.probes"
+        [ -z "${STUB_HELP_EXIT-}" ] || exit "$STUB_HELP_EXIT"
+        [ -n "${STUB_ACCEPT-}" ]; exit
+    fi
+done
 for arg in "$@"; do printf '[%s]\n' "$arg"; done >> "$STUB_LOG"
+if [ -z "${STUB_ACCEPT-}" ]; then
+    for arg in "$@"; do
+        case $arg in
+            */pam-conversation-module.so) echo refused >> "$STUB_LOG"; exit 1 ;;
+        esac
+    done
+fi
 echo -- >> "$STUB_LOG"
 while [ "$#" -ge 2 ]; do
     if [ "$1" = --style ]; then cat "$2" > "$STUB_LOG.css"; fi
     shift
 done
+if [ -n "${STUB_WAIT-}" ]; then
+    sleep 30 &
+    trap 'kill $!; echo "[SIGTERM]" >> "$STUB_LOG"; exit 0' TERM
+    : > "$STUB_WAIT"
+    wait
+fi
+exit "${STUB_EXIT:-0}"
 STUB
 # swaylock, another lock application: the same, after its name
 cat > "$WORK/bin/swaylock" <<'STUB'
@@ -68,19 +108,27 @@ mkdir -p "$WORK/run"
 export STUB_RESOURCES=$WORK/resources STUB_LOG=$WORK/log HOME=$WORK/home
 export REGOLITH_RGB_TXT=$WORK/rgb.txt XDG_RUNTIME_DIR=$WORK/run
 unset XDG_CONFIG_HOME
+# No system-wide gtklock config
+export XDG_CONFIG_DIRS=$WORK/xdg
 # The stylesheet regolith-sway-gtklock writes for gtklock
 CSS=$WORK/run/regolith-sway-gtklock.css
 # The lid close script without regolith-sway-gtklock (the package isn't
 # installed)
 ln -s "$SCRIPTS/regolith-sway-clamshell" "$WORK/no-gtklock/"
-export PATH="$SCRIPTS:$WORK/bin:$PATH"
+# regolith-sway-gtklock as installed, with the files it ships next to it:
+# the config reader and, in the checks of the PAM conversation module, the
+# module
+mkdir -p "$WORK/prefix/bin" "$WORK/prefix/lib/regolith/gtklock"
+cp "$SCRIPTS/regolith-sway-gtklock" "$SCRIPTS/regolith-wm-colour.sh" "$WORK/prefix/bin/"
+cp "$CONFIG_VALUE" "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value"
+export PATH="$WORK/prefix/bin:$SCRIPTS:$WORK/bin:$PATH"
 
 # run <command> <resources...>: run the command with these resources
 run() {
     local cmd=$1; shift
     printf '%s\n' "$@" > "$STUB_RESOURCES"
     : > "$STUB_LOG"
-    rm -f "$STUB_LOG.css" "$CSS"
+    rm -f "$STUB_LOG.css" "$STUB_LOG.probes" "$CSS"
     sh -c "$cmd" > /dev/null 2> "$WORK/err" || echo "exit status $?" >> "$WORK/err"
 }
 
@@ -109,6 +157,30 @@ expect_css() {
         printf '       %s\n' "$@" >&2
         echo "     got:" >&2
         sed 's/^/       /' "$STUB_LOG.css" >&2 2> /dev/null || echo "       (none)" >&2
+        status=1
+    fi
+}
+
+# expect_probes <description> <count>: gtklock was asked that many times
+# whether it accepts the PAM conversation module
+expect_probes() {
+    local count=0
+    [ ! -f "$STUB_LOG.probes" ] || count=$(wc -l < "$STUB_LOG.probes")
+    if [ "$count" -eq "$2" ]; then
+        echo "ok   $1"
+    else
+        echo "FAIL $1: gtklock asked $count times, rather than $2" >&2
+        status=1
+    fi
+}
+
+# expect_stderr <description> <text>: stderr is exactly this text
+expect_stderr() {
+    if [ "$(cat "$WORK/err")" = "$2" ]; then
+        echo "ok   $1"
+    else
+        echo "FAIL $1: expected '$2' on stderr, got:" >&2
+        sed 's/^/       /' "$WORK/err" >&2
         status=1
     fi
 }
@@ -236,6 +308,36 @@ expect "user's style.css: look stylesheet and colours not used" --
 run regolith-sway-gtklock "gtklock.stylesheet: $STYLE" "regolith.lockscreen.wallpaper.file: $SPACE"
 expect "user's style.css: the image still shown" '[--background]' "[$SPACE]" --
 rm -r "$WORK/home/.config/gtklock"
+# ... and the config file chosen with -c, rather than the default one
+printf '[main]\nstyle=/tmp/mine.css\n' > "$WORK/chosen.ini"
+for option in -c --config; do
+    run "regolith-sway-gtklock $option '$WORK/chosen.ini'" "gtklock.stylesheet: $STYLE" \
+        'regolith.lockscreen.wallpaper.color.primary: #323A4C'
+    expect "style in the config chosen with $option: look stylesheet and colours not used" \
+        "[$option]" "[$WORK/chosen.ini]" --
+done
+run "regolith-sway-gtklock '--config=$WORK/chosen.ini'" "gtklock.stylesheet: $STYLE"
+expect 'style in the config chosen with --config=: look stylesheet not used' "[--config=$WORK/chosen.ini]" --
+# -c in a cluster of short options takes the next argument, as in gtklock
+# (GOption), wherever it is in the cluster
+for option in -dc -cd; do
+    run "regolith-sway-gtklock $option '$WORK/chosen.ini'" "gtklock.stylesheet: $STYLE"
+    expect "style in the config chosen with $option: look stylesheet not used" \
+        "[$option]" "[$WORK/chosen.ini]" --
+done
+# gtklock finds -c even as another option's value: it reads the config
+# file before it knows its other options
+run "regolith-sway-gtklock -L -c '$WORK/chosen.ini'" "gtklock.stylesheet: $STYLE"
+expect 'style in the config chosen with -c after -L: look stylesheet not used' \
+    '[-L]' '[-c]' "[$WORK/chosen.ini]" --
+printf '[other]\nstyle=/tmp/mine.css\n' > "$WORK/chosen.ini"
+run "regolith-sway-gtklock -c $WORK/chosen.ini" "gtklock.stylesheet: $STYLE"
+expect 'style outside the [main] group: not a style' '[-c]' "[$WORK/chosen.ini]" '[--style]' "[$STYLE]" --
+# gtklock reads none of a config file GLib can't load
+printf '[main]\nstyle=/tmp/mine.css\nnot a setting\n' > "$WORK/chosen.ini"
+run "regolith-sway-gtklock -c $WORK/chosen.ini" "gtklock.stylesheet: $STYLE"
+expect 'style in a config file gtklock cannot read: not a style' '[-c]' "[$WORK/chosen.ini]" '[--style]' "[$STYLE]" --
+rm "$WORK/chosen.ini"
 
 # The stylesheet can't be written: the session still locks, with the look's
 # stylesheet and the image
@@ -243,6 +345,158 @@ run "XDG_RUNTIME_DIR=$WORK/nonexistent regolith-sway-gtklock" "gtklock.styleshee
     "regolith.lockscreen.wallpaper.file: $SPACE"
 expect "stylesheet not written: look stylesheet and image" '[--style]' "[$STYLE]" '[--background]' "[$SPACE]" --
 expect_warning "stylesheet not written: warning" "can't write the stylesheet"
+
+# The PAM conversation module, as installed next to the script: given to
+# gtklock with -m when gtklock accepts it, with the modules of gtklock's
+# config file, which gtklock would otherwise not load
+: > "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so"
+LOCK=$WORK/prefix/bin/regolith-sway-gtklock
+MODULE=$WORK/prefix/bin/../lib/regolith/gtklock/pam-conversation-module.so
+export STUB_ACCEPT=1
+run "$LOCK -d"
+expect 'conversation module: given to gtklock' '[-m]' "[$MODULE]" '[-d]' --
+expect_probes 'conversation module: gtklock not asked first, which would hold up the lock' 0
+expect_stderr 'conversation module: no warning' ''
+# gtklock runs as the script's child, rather than in its place: its exit
+# status is the script's, and SIGTERM to the script reaches it
+run "STUB_EXIT=3 $LOCK -d"
+expect "conversation module: gtklock's exit status" '[-m]' "[$MODULE]" '[-d]' --
+expect_probes "conversation module: gtklock's exit status 3 isn't a refusal" 0
+expect_stderr "conversation module: gtklock's exit status is the script's" 'exit status 3'
+run "STUB_EXIT=1 $LOCK -d"
+expect 'conversation module: exit status 1, module accepted: gtklock not run again' '[-m]' "[$MODULE]" '[-d]' --
+expect_probes 'conversation module: exit status 1: gtklock asked' 1
+expect_stderr 'conversation module: exit status 1, module accepted: the exit status, no warning' 'exit status 1'
+: > "$STUB_LOG"
+STUB_WAIT=$WORK/locked "$LOCK" > /dev/null 2> "$WORK/err" &
+lock_pid=$!
+for _ in $(seq 100); do
+    [ ! -f "$WORK/locked" ] || break
+    sleep 0.1
+done
+kill -TERM "$lock_pid"
+lock_status=0
+wait "$lock_pid" || lock_status=$?
+expect 'conversation module: SIGTERM to the script reaches gtklock' '[-m]' "[$MODULE]" -- '[SIGTERM]'
+if [ "$lock_status" -eq 0 ]; then
+    echo "ok   conversation module: after SIGTERM, gtklock's exit status"
+else
+    echo "FAIL conversation module: after SIGTERM, exit status $lock_status rather than gtklock's 0" >&2
+    status=1
+fi
+rm -f "$WORK/locked"
+mkdir -p "$WORK/home/.config/gtklock"
+printf '# mine\n[main]\nmodules = powerbar-module.so;/opt/my module.so;\n' > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect "conversation module: with the user's modules" '[-m]' '[powerbar-module.so]' '[-m]' '[/opt/my module.so]' \
+    '[-m]' "[$MODULE]" --
+printf '[main]\nmodules=userinfo-module.so\n' > "$WORK/chosen.ini"
+run "$LOCK -c '$WORK/chosen.ini'"
+expect 'conversation module: with the modules of the config chosen with -c' '[-m]' '[userinfo-module.so]' \
+    '[-m]' "[$MODULE]" '[-c]' "[$WORK/chosen.ini]" --
+run "$LOCK -dc '$WORK/chosen.ini'"
+expect 'conversation module: with the modules of the config chosen with -dc' '[-m]' '[userinfo-module.so]' \
+    '[-m]' "[$MODULE]" '[-dc]' "[$WORK/chosen.ini]" --
+# gtklock takes -c's value first, before it knows -m: -mc FILE MODULE
+run "$LOCK -mc '$WORK/chosen.ini' playerctl-module.so"
+expect 'conversation module: -m and -c in a cluster, each with its value' '[-m]' "[$MODULE]" '[-mc]' \
+    "[$WORK/chosen.ini]" '[playerctl-module.so]' --
+run "$LOCK -m playerctl-module.so"
+expect 'conversation module: with the modules given to the command' '[-m]' "[$MODULE]" '[-m]' '[playerctl-module.so]' --
+run "$LOCK -dm playerctl-module.so"
+expect 'conversation module: with the modules given in a cluster' '[-m]' "[$MODULE]" '[-dm]' '[playerctl-module.so]' --
+# -m as the value of -L (the lock command) gives no modules
+run "$LOCK -L -m"
+expect "conversation module: -m as another option's value" '[-m]' '[powerbar-module.so]' '[-m]' '[/opt/my module.so]' \
+    '[-m]' "[$MODULE]" '[-L]' '[-m]' --
+printf '[main]\nmodules=%s\n' "$MODULE" > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: loaded once' '[-m]' "[$MODULE]" --
+# Named by another path to the same file: its canonical path, through a
+# symbolic link, relative to the directory gtklock starts in
+printf '[main]\nmodules=%s\n' "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so" \
+    > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: loaded once when named by its canonical path' '[-m]' "[$MODULE]" --
+ln -s prefix/lib/regolith/gtklock/pam-conversation-module.so "$WORK/conversation-link.so"
+printf '[main]\nmodules=%s;powerbar-module.so\n' "$WORK/conversation-link.so" > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: loaded once when named through a link' '[-m]' '[powerbar-module.so]' '[-m]' "[$MODULE]" --
+printf '[main]\nmodules=lib/regolith/gtklock/pam-conversation-module.so\n' > "$WORK/home/.config/gtklock/config.ini"
+run "cd '$WORK/prefix' && $LOCK"
+expect 'conversation module: loaded once when named relative to the directory' '[-m]' "[$MODULE]" --
+# Another file of the same name is another module; so is a name without a
+# /, which gtklock looks up in its own module directory
+printf '[main]\nmodules=%s;pam-conversation-module.so\n' "$WORK/home/pam-conversation-module.so" \
+    > "$WORK/home/.config/gtklock/config.ini"
+: > "$WORK/home/pam-conversation-module.so"
+run "$LOCK"
+expect 'conversation module: another file of the same name is given' '[-m]' "[$WORK/home/pam-conversation-module.so]" \
+    '[-m]' '[pam-conversation-module.so]' '[-m]' "[$MODULE]" --
+rm "$WORK/conversation-link.so" "$WORK/home/pam-conversation-module.so"
+printf '[main]\n[modules]\nmodules=powerbar-module.so\n' > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: modules outside the [main] group are not modules' '[-m]' "[$MODULE]" --
+# The list as gtklock reads it, a GLib key file string list: \; is a ';' in
+# a module's path, \s a space, \\ a backslash
+printf '[main]\nmodules=/opt/power\\;bar.so;my\\smodule.so;C:\\\\m.so\n' > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: escapes in the modules list' '[-m]' '[/opt/power;bar.so]' '[-m]' '[my module.so]' \
+    '[-m]' '[C:\m.so]' '[-m]' "[$MODULE]" --
+printf '[main]\nmodules=power\\;bar.so\n' > "$WORK/chosen.ini"
+run "$LOCK -c '$WORK/chosen.ini'"
+expect 'conversation module: escapes in the modules list of the config chosen with -c' '[-m]' '[power;bar.so]' \
+    '[-m]' "[$MODULE]" '[-c]' "[$WORK/chosen.ini]" --
+printf '[main]\nmodules=powerbar-module.so\nmodules=a\\qb.so\n' > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: an invalid escape leaves no modules, as in gtklock' '[-m]' "[$MODULE]" --
+printf '[main]\nmodules=powerbar-module.so\n[bad\n' > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect 'conversation module: no modules from a config file gtklock cannot read' '[-m]' "[$MODULE]" --
+rm -r "$WORK/home/.config/gtklock" "$WORK/chosen.ini"
+# Without the config reader, gtklock is left to load the modules of its
+# config file itself
+mv "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value" "$WORK/config-value"
+run "$LOCK -d"
+expect "no config reader: locks with gtklock's own check" '[-d]' --
+expect_warning 'no config reader: warning' 'gtklock-config-value is missing'
+mv "$WORK/config-value" "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value"
+unset STUB_ACCEPT
+run "$LOCK -d"
+expect "conversation module refused by gtklock: locks with gtklock's own check" '[-m]' "[$MODULE]" '[-d]' refused '[-d]' --
+expect_probes 'conversation module refused by gtklock: gtklock asked' 1
+expect_stderr 'conversation module refused by gtklock: warning, and the exit status of the lock without it' \
+    "regolith-sway-gtklock: gtklock can't load $MODULE (probe exit status 1): the lock screen uses gtklock's own password check"
+run "STUB_EXIT=4 $LOCK -d"
+expect 'conversation module refused by gtklock: the lock without it' '[-m]' "[$MODULE]" '[-d]' refused '[-d]' --
+expect_warning "conversation module refused by gtklock: the lock's exit status" 'exit status 4'
+# No answer from gtklock is no refusal
+export STUB_HELP_EXIT=124
+run "$LOCK -d"
+expect 'conversation module probe timed out: gtklock not run again' '[-m]' "[$MODULE]" '[-d]' refused
+expect_warning 'conversation module probe timed out: warning' "(probe exit status 124, timed out)"
+expect_warning "conversation module probe timed out: gtklock's exit status" 'exit status 1'
+unset STUB_HELP_EXIT
+# gtklock of another major version (Regolith's gtklock 2 on Ubuntu 24.04,
+# whose -d returns 0 before it refuses the module): the module isn't given,
+# and gtklock locks with its own check straight away
+run "STUB_VERSION='gtklock v2.2.3' $LOCK -d"
+expect "gtklock 2: locks with gtklock's own check" '[-d]' --
+expect_probes 'gtklock 2: gtklock not asked whether it loads the module' 0
+expect_stderr 'gtklock 2: warning' \
+    "regolith-sway-gtklock: $MODULE is built for gtklock 4, not v2.2.3: the lock screen uses gtklock's own password check"
+run "STUB_VERSION='gtklock v5.0.1' STUB_EXIT=3 $LOCK -d"
+expect "gtklock 5: locks with gtklock's own check" '[-d]' --
+expect_warning "gtklock 5: gtklock's exit status" 'exit status 3'
+# A version gtklock doesn't tell is no other version
+export STUB_ACCEPT=1
+run "STUB_VERSION='' $LOCK -d"
+expect 'gtklock version unknown: conversation module given' '[-m]' "[$MODULE]" '[-d]' --
+expect_stderr 'gtklock version unknown: no warning' ''
+unset STUB_ACCEPT
+rm "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so"
+run "$LOCK -d"
+expect "no conversation module: locks with gtklock's own check" '[-d]' --
 
 # Lid close, one display, on AC: lock, and lock before suspending
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: LOCK' \
