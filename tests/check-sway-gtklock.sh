@@ -64,6 +64,31 @@ cat > "$WORK/rgb.txt" <<'EOF'
  70 130 180		SteelBlue
 EOF
 
+# gsettings: with $STUB_CLOCK ("<clock-format> <clock-show-seconds>
+# <clock-show-date> <clock-show-weekday>", or fewer words), list those keys
+# of org.gnome.desktop.interface; without it, fail as gsettings does
+# without the schema
+cat > "$WORK/bin/gsettings" <<'STUB'
+#!/bin/sh
+if [ "$*" != "list-recursively org.gnome.desktop.interface" ] || [ -z "${STUB_CLOCK:-}" ]; then
+    echo "No such schema" >&2
+    exit 1
+fi
+set -- $STUB_CLOCK
+i=org.gnome.desktop.interface
+[ -n "${1:-}" ] && echo "$i clock-format '$1'"
+echo "$i clock-show-date-extra false"
+[ -n "${2:-}" ] && echo "$i clock-show-seconds $2"
+[ -n "${3:-}" ] && echo "$i clock-show-date $3"
+[ -n "${4:-}" ] && echo "$i clock-show-weekday $4"
+echo "$i cursor-theme 'Yaru'"
+STUB
+chmod +x "$WORK/bin/gsettings"
+# No system-wide gtklock config, and no clock settings unless a check sets
+# them
+export XDG_CONFIG_DIRS=$WORK/xdg
+unset STUB_CLOCK
+
 mkdir -p "$WORK/run"
 export STUB_RESOURCES=$WORK/resources STUB_LOG=$WORK/log HOME=$WORK/home
 export REGOLITH_RGB_TXT=$WORK/rgb.txt XDG_RUNTIME_DIR=$WORK/run
@@ -260,6 +285,51 @@ expect 'lid close, LOCK: the colour' '[--style]' "[$CSS]" --
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP' \
     "regolith.lockscreen.wallpaper.file: $SPACE"
 expect 'lid close, SLEEP: locks first' '[-d]' '[--style]' "[$CSS]" '[--background]' "[$SPACE]" -- '[systemctl suspend]'
+
+# The clock and the date follow Settings > Date & Time: gtklock gets the time
+# and date formats of GNOME's wall clock, before the other arguments
+for case in '24h false false false|%R|' '24h true false false|%R:%S|' \
+            '24h false true false|%R|%b %-e' '24h false true true|%R|%a %b %-e' \
+            '24h false false true|%R|%a' '24h true true true|%R:%S|%a %b %-e' \
+            '12h false false false|%-l:%M %p|' '12h true false false|%-l:%M:%S %p|' \
+            '12h false true false|%-l:%M %p|%b %-e' '12h true true true|%-l:%M:%S %p|%a %b %-e' \
+            '12h false false true|%-l:%M %p|%a'; do
+    IFS='|' read -r keys time day <<< "$case"
+    export STUB_CLOCK=$keys
+    run regolith-sway-gtklock
+    expect "clock $keys: -t '$time' -D '$day'" '[-t]' "[$time]" '[-D]' "[$day]" --
+done
+export STUB_CLOCK='12h false true false'
+run regolith-sway-gtklock "regolith.lockscreen.wallpaper.file: $SPACE"
+expect 'clock: before the stylesheet and the image' '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' \
+    '[--style]' "[$CSS]" '[--background]' "[$SPACE]" --
+run 'regolith-sway-gtklock -d -t %H:%M'
+expect "clock: the caller's arguments after it, so their -t wins" '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' \
+    '[-d]' '[-t]' '[%H:%M]' --
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'clock: lid close, SLEEP' '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' '[-d]' -- '[systemctl suspend]'
+# A format set in the config.ini gtklock reads is left to gtklock: the
+# user's, or else the first one in the system config folders
+mkdir -p "$WORK/home/.config/gtklock" "$WORK/xdg/gtklock"
+printf '[main]\ntime-format = %%I:%%M\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: user's config.ini time-format" '[-D]' '[%b %-e]' --
+printf '[main]\n  date-format=%%A\ntime-format = %%I:%%M\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: user's config.ini time-format and date-format" --
+printf '[main]\ndate-format = %%A\n' > "$WORK/xdg/gtklock/config.ini"
+printf '[main]\nidle-hide = true\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: the user's config.ini, not the system one" '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' --
+rm "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: system config.ini date-format" '[-t]' '[%-l:%M %p]' --
+rm -r "$WORK/home/.config/gtklock" "$WORK/xdg/gtklock"
+# Keys gsettings can't read: both left to gtklock
+export STUB_CLOCK='24h false'
+run regolith-sway-gtklock
+expect 'clock: keys missing, no formats' --
+unset STUB_CLOCK
 
 # wm.program.lock_sway still replaces the default
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: LOCK' \
