@@ -367,7 +367,23 @@ normalise() {
 
 
 failures=0
-for wm in i3 sway; do
+
+# Older sway releases can't load the shipped sway configuration at all (for
+# example, include with a command substitution is newer than sway 1.7). The
+# sway cases would only show that, so skip them there and say why; the i3
+# cases still run.
+wms="i3"
+sway_check_dir=$(mktemp -d)
+if sway_check=$(XDG_RUNTIME_DIR=$sway_check_dir WLR_BACKENDS=headless WLR_RENDERER=pixman \
+        sway -C -c /etc/regolith/sway/config 2>&1); then
+    wms="i3 sway"
+else
+    log "SKIP sway: this sway can't load the shipped configuration (sway -C):"
+    printf '%s\n' "$sway_check" | grep -v '^\s*$' | tail -n 3 | sed 's/^/    /'
+fi
+rm -rf "$sway_check_dir"
+
+for wm in $wms; do
     for mode in systemd plain standalone standalone-notify; do
         dir=$WORK/$wm-$mode
         write_fixture "$dir" "$wm"
