@@ -205,6 +205,7 @@ Requires:       libX11
 Requires:       libXi
 Requires:       python3
 Requires:       regolith-wm-config
+Requires:       rwm >= 0.1.0
 Recommends:     xorg-x11-drv-libinput
 
 %description -n regolith-i3-touchpad-gestures
@@ -213,6 +214,10 @@ and app launchers, and move workspaces between monitors, with the same
 Xresources and defaults as regolith-sway-touchpad-gestures in the sway
 session. Needs Xorg 21.1 or later with the libinput touchpad driver.
 
+rwm's gestures module runs the swipes. The previous helper,
+regolith-i3-touchpad-gestures, is still installed for configurations that
+start it themselves.
+
 %package -n regolith-i3-workspace-memory
 Summary:        Return workspaces to their monitor in i3
 BuildArch:      noarch
@@ -220,10 +225,15 @@ Requires:       regolith-wm-config
 Requires:       python3
 Requires:       python3-i3ipc
 Requires:       python3-xlib
+Requires:       rwm >= 0.1.0
 
 %description -n regolith-i3-workspace-memory
 Moves workspaces back to the monitor they were on when that monitor
 returns after sleep, undocking or suspend, as the sway session does.
+
+rwm's workspace-memory module does it. The previous helper,
+regolith-i3-workspace-memory, is still installed for configurations that
+start it themselves.
 
 %package -n regolith-i3-rofi
 Summary:        Global menu system
@@ -370,9 +380,13 @@ Summary:        Navigate to last focused window
 BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       i3-swap-focus
+Requires:       rwm >= 0.1.0
 
 %description -n regolith-wm-swap-focus
 Automatically swap back to the last window on any workspace.
+
+rwm's focus module does it, in the i3 and sway sessions. i3-swap-focus is
+still installed for configurations that start it themselves.
 
 %package -n regolith-i3-i3xrocks
 Summary:        regolith default bar and status indicators
@@ -749,15 +763,21 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/i3
 %dir /usr/share/regolith/i3/config.d
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
 /usr/bin/regolith-i3-touchpad-gestures
 /usr/share/regolith/i3/config.d/61_touchpad_gestures
+/usr/share/regolith/rwm/conf.d/61_touchpad_gestures.toml
 
 %files -n regolith-i3-workspace-memory
 %dir /usr/share/regolith
 %dir /usr/share/regolith/i3
 %dir /usr/share/regolith/i3/config.d
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
 /usr/bin/regolith-i3-workspace-memory
 /usr/share/regolith/i3/config.d/40_workspace-memory
+/usr/share/regolith/rwm/conf.d/40_workspace-memory.toml
 
 %files -n regolith-i3-rofi
 %dir /usr/share/regolith
@@ -835,7 +855,10 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/common
 %dir /usr/share/regolith/common/config.d
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
 /usr/share/regolith/common/config.d/40_i3-swap-focus
+/usr/share/regolith/rwm/conf.d/40_i3-swap-focus.toml
 
 %files -n regolith-i3-i3xrocks
 %dir /usr/share/regolith
@@ -1002,5 +1025,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Sat Dec 19 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)

@@ -48,6 +48,18 @@ don't run this helper.
 With nowhere to write, the shipped partials are printed instead, in the
 order the root configurations included them before.
 
+A package that ships a partial may also ship a drop-in for rwm, Regolith's
+window-manager helper daemon, under the same name in
+/usr/share/regolith/rwm/conf.d (40_workspace-memory.toml goes with
+40_workspace-memory), switching on the rwm module the partial needs. Such a
+drop-in follows its partial: when a user partial switches the partial off,
+or when the partial belongs to the other session only, an empty file of the
+drop-in's name in rwm's session folder,
+$XDG_RUNTIME_DIR/regolith/rwm/<wm>/conf.d, switches the drop-in off for this
+window manager. A user partial that replaces the partial leaves the drop-in
+on. Files written there for drop-ins that apply again are removed. rwm reads
+its drop-ins again whenever the window manager reloads, after this has run.
+
 The include line splits the printed text on blanks and doesn't expand
 patterns in it. So a folder whose path has a blank in it is not used for the
 output file, and in the fallback a shipped partial with a blank in its name
@@ -95,6 +107,12 @@ IGNORED_SUFFIXES = (
 
 # How a user entry counts
 FRAGMENT, SWITCH_OFF = "fragment", "switch-off"
+
+# rwm drop-ins that go with shipped partials of the same name, and where an
+# empty file switches one off for a session (under the runtime folder).
+RWM_SHIPPED = b"/usr/share/regolith/rwm/conf.d"
+RWM_SESSION = b"regolith/rwm/%s/conf.d"
+RWM_SUFFIX = b".toml"
 
 # The include line's expansion splits the command's output on these
 BLANKS = b" \t\n"
@@ -169,12 +187,8 @@ def user_entry(path):
     return (FRAGMENT, contents) if contents else None
 
 
-def effective_partials(shipped_dirs, user_dirs):
-    """The partials in force as a list of (source path, contents).
-
-    shipped_dirs and user_dirs are (common folder, session folder) pairs,
-    as bytes; a user folder may be None.
-    """
+def shipped_entries(shipped_dirs):
+    """The shipped partials as a list of (name, path, contents)."""
     shipped = []
     for directory in shipped_dirs:
         for name in list_names(directory):
@@ -182,9 +196,15 @@ def effective_partials(shipped_dirs, user_dirs):
             contents = read_regular(path)
             if contents is not None:
                 shipped.append((name, path, contents))
+    return shipped
 
-    # The user entry in force for each name: the session folder's, unless
-    # it is passed over, then the common folder's.
+
+def user_entries(user_dirs):
+    """([common entries, session entries], winners), each {name: (path, entry)}.
+
+    The winner for a name is the session folder's entry, unless it is passed
+    over, then the common folder's.
+    """
     user = [{}, {}]
     for layer, directory in enumerate(user_dirs):
         if directory is None:
@@ -196,6 +216,17 @@ def effective_partials(shipped_dirs, user_dirs):
                 user[layer][name] = (path, entry)
     winners = dict(user[0])
     winners.update(user[1])
+    return user, winners
+
+
+def effective_partials(shipped_dirs, user_dirs):
+    """The partials in force as a list of (source path, contents).
+
+    shipped_dirs and user_dirs are (common folder, session folder) pairs,
+    as bytes; a user folder may be None.
+    """
+    shipped = shipped_entries(shipped_dirs)
+    user, winners = user_entries(user_dirs)
 
     partials = []
     replaced = set()
@@ -216,6 +247,58 @@ def effective_partials(shipped_dirs, user_dirs):
                     and kind == FRAGMENT):
                 partials.append((path, contents))
     return partials
+
+
+def switched_off(shipped_dirs, user_dirs, other_dirs=()):
+    """The names of the partials whose rwm drop-ins are off in this session.
+
+    Those are the shipped partials that a user entry switches off, and the
+    partials shipped in other_dirs (the other session's folder) that this
+    session doesn't ship.
+    """
+    _user, winners = user_entries(user_dirs)
+    shipped = {name for name, _path, _contents in shipped_entries(shipped_dirs)}
+    off = {name for name in shipped if name in winners and winners[name][1][0] == SWITCH_OFF}
+    for directory in other_dirs:
+        off.update(name for name in list_names(directory) if name not in shipped)
+    return sorted(off)
+
+
+def runtime_base():
+    """The runtime folder, as rwm finds it: XDG_RUNTIME_DIR or /run/user/<uid>."""
+    base = os.environb.get(b"XDG_RUNTIME_DIR", b"")
+    return base if base else b"/run/user/%d" % os.geteuid()
+
+
+def sync_rwm_switches(wm, names, base, shipped=RWM_SHIPPED):
+    """Switch off, for this session, the rwm drop-ins of the partials named.
+
+    Writes an empty <name>.toml in rwm's session folder under base for each
+    name with a drop-in in shipped, and removes the empty .toml files left
+    there for other names. Nothing is created when nothing is switched off.
+    """
+    wanted = {name + RWM_SUFFIX for name in names
+              if os.path.isfile(os.path.join(shipped, name + RWM_SUFFIX))}
+    sub = RWM_SESSION % wm
+    if not wanted and not os.path.isdir(os.path.join(base, sub)):
+        return
+    directory = private_dir(base, sub)
+    if directory is None:
+        warn(f"cannot use {os.fsdecode(os.path.join(base, sub))} for rwm's drop-ins")
+        return
+    for name in list_names(directory):
+        if name.endswith(RWM_SUFFIX) and name not in wanted:
+            path = os.path.join(directory, name)
+            if read_regular(path, os.O_NOFOLLOW) == b"":
+                os.unlink(path)
+    for name in sorted(wanted):
+        path = os.path.join(directory, name)
+        if read_regular(path, os.O_NOFOLLOW) != b"":
+            # An empty file: nothing to write, so no need to write it aside
+            # first; never through a link left there.
+            if os.path.lexists(path):
+                os.unlink(path)
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
 
 
 def shipped_paths(shipped_dirs):
@@ -473,6 +556,8 @@ def main(argv):
     wm = os.fsencode(argv[1])
     os.umask(0o077)
     shipped_dirs = [os.path.join(SHIPPED_ROOT, layer, b"config.d") for layer in (b"common", wm)]
+    other_dirs = [os.path.join(SHIPPED_ROOT, layer, b"config.d")
+                  for layer in (os.fsencode(s) for s in SESSIONS) if layer != wm]
     home = os.environb.get(b"HOME", b"")
     if home and os.path.isabs(home):
         user_dirs = [os.path.join(home, USER_ROOT, layer, b"config.d")
@@ -487,6 +572,15 @@ def main(argv):
     except Exception as error:
         warn(f"{error}")
         paths = None
+    # rwm modules follow their partials. Without the partials in force (the
+    # fallback below loads all the shipped ones), only the other session's
+    # are switched off.
+    try:
+        names = switched_off(shipped_dirs, user_dirs if paths is not None else [None, None],
+                             other_dirs)
+        sync_rwm_switches(wm, names, runtime_base())
+    except Exception as error:
+        warn(f"rwm drop-ins: {error}")
     if paths is not None:
         sys.stdout.buffer.write(b" ".join(paths) + b"\n")
         return 0

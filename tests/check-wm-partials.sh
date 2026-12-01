@@ -11,7 +11,10 @@
 # - each partial in force is written to a file of its own (one long file is
 #   slow for i3), in a private folder per load, and the paths are printed in
 #   order; older folders go; with nowhere to write, the shipped partials are
-#   printed.
+#   printed;
+# - a shipped partial switched off by the user, or shipped for the other
+#   session only, switches off the rwm drop-in of the same name for that
+#   session, through an empty file in rwm's session folder, and only then.
 # Run from the top of the source tree (debian/rules runs it at build time).
 set -eu
 
@@ -153,6 +156,50 @@ check("user partials replace, switch off and follow the shipped ones",
       loaded(),
       ["10_a", "user 20_b", "common 60_f", "through links", "80_h", "wm 50_e",
        "user space", "user unicode", "new common", "new wm"])
+
+# rwm drop-ins follow their partials: only a switch-off counts, and only for
+# a shipped partial that has a drop-in of the same name.
+check("the shipped partials switched off",
+      p.switched_off([os.fsencode(dirs["common"]), os.fsencode(dirs["wm"])],
+                     [os.fsencode(dirs["user-common"]), os.fsencode(dirs["user-wm"])]),
+      [b"30_c", b"40_d"])
+os.mkdir(os.path.join(work, "other"))
+for name in ("20_b", "61_other"):     # 20_b is shipped here too: it stays on
+    open(os.path.join(work, "other", name), "wb").close()
+check("the other session's partials are off too, unless this session ships them",
+      p.switched_off([os.fsencode(dirs["common"]), os.fsencode(dirs["wm"])],
+                     [None, None], [os.fsencode(os.path.join(work, "other"))]),
+      [b"61_other"])
+rwm_shipped = os.path.join(work, "rwm-shipped")
+os.mkdir(rwm_shipped)
+for name in ("20_b.toml", "30_c.toml", "40_d.toml", "99_z.toml"):
+    open(os.path.join(rwm_shipped, name), "wb").close()
+base = os.fsencode(os.path.join(work, "rwm-run"))
+os.mkdir(base, 0o700)
+session = os.path.join(base, b"regolith/rwm/i3/conf.d")
+def sync(names):
+    p.sync_rwm_switches(b"i3", names, base, os.fsencode(rwm_shipped))
+    return sorted(os.listdir(session)) if os.path.isdir(session) else None
+check("nothing is switched off, nothing is written", sync([]), None)
+check("a switched-off partial switches its drop-in off",
+      sync([b"30_c", b"40_d", b"50_e"]), [b"30_c.toml", b"40_d.toml"])
+check("the files are empty and private",
+      [(os.path.getsize(os.path.join(session, n)), stat.S_IMODE(os.stat(os.path.join(session, n)).st_mode) & 0o077)
+       for n in sorted(os.listdir(session))], [(0, 0), (0, 0)])
+with open(os.path.join(session, b"50_mine.toml"), "wb") as handle:
+    handle.write(b"[focus]\nenabled = true\n")
+check("a partial back in force gets its drop-in back; other files stay",
+      sync([b"40_d"]), [b"40_d.toml", b"50_mine.toml"])
+check("the other session's folder is not touched",
+      os.path.exists(os.path.join(base, b"regolith/rwm/sway")), False)
+outside = os.path.join(work, "outside.toml")
+with open(outside, "wb") as handle:
+    handle.write(b"keep\n")
+os.symlink(outside, os.path.join(os.fsdecode(session), "20_b.toml"))
+sync([b"20_b", b"40_d"])
+check("a link left in the session folder is replaced, never written through",
+      (open(outside, "rb").read(), os.path.islink(os.path.join(session, b"20_b.toml")),
+       os.path.getsize(os.path.join(session, b"20_b.toml"))), (b"keep\n", False, 0))
 
 env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
        "HOME": os.path.join(work, "home"), "XDG_RUNTIME_DIR": os.path.join(work, "run")}

@@ -1,0 +1,7 @@
+# Shipped by regolith-wm-swap-focus with /usr/share/regolith/common/config.d/40_i3-swap-focus,
+# which starts the daemon. A user partial that switches that partial off
+# switches this file off for the session too. To switch the module off for
+# yourself only, put an empty file named 40_i3-swap-focus.toml in
+# ~/.config/regolith/rwm/conf.d.
+[focus]
+enabled = true

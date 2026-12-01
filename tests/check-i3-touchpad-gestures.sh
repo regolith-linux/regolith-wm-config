@@ -1,8 +1,10 @@
 #!/bin/bash
-# Check regolith-i3-touchpad-gestures and i3's 61_touchpad_gestures:
+# Check i3's 61_touchpad_gestures and regolith-i3-touchpad-gestures:
 # - the partial binds the same eight swipes as the sway session, with the same
-#   Xresources and defaults, and passes each one to the helper;
-# - the helper reads the bindings and picks the swipe direction as sway does;
+#   Xresources and defaults, and hands each one to rwm's gestures module with
+#   `rwm gestures`, the same arguments the helper took;
+# - the helper, still installed for configurations that start it themselves,
+#   reads the bindings and picks the swipe direction as sway does;
 # - with an X server at hand (Xvfb), the helper grabs swipes and a second
 #   instance takes over from the first.
 # Run from the top of the source tree (debian/rules runs it at build time).
@@ -33,20 +35,25 @@ while read -r gesture name command; do
     fail "$PARTIAL lacks: $line"
   fi
   if grep -qF "'$gesture=\$wm.guesture.swipe.$name'" "$PARTIAL"; then
-    pass "$gesture is passed to the helper"
+    pass "$gesture is passed to rwm gestures"
   else
     fail "the exec_always line doesn't pass $gesture"
   fi
 done <<< "$expected"
 
 if grep -qF -- "--variable 'ilia.stylesheet=\$ilia.stylesheet'" "$PARTIAL"; then
-  pass "the helper gets \$ilia.stylesheet to expand in the defaults"
+  pass "rwm gestures gets \$ilia.stylesheet to expand in the defaults"
 else
   fail "the exec_always line doesn't pass \$ilia.stylesheet"
 fi
 
-n=$(grep -c '^exec_always --no-startup-id regolith-i3-touchpad-gestures' "$PARTIAL" || true)
-[ "$n" = 1 ] && pass "one exec_always line" || fail "expected one exec_always line, found $n"
+n=$(grep -c '^exec_always --no-startup-id rwm gestures' "$PARTIAL" || true)
+[ "$n" = 1 ] && pass "one rwm gestures line" || fail "expected one rwm gestures line, found $n"
+if grep -q 'regolith-i3-touchpad-gestures' "$PARTIAL"; then
+  fail "the partial still starts regolith-i3-touchpad-gestures"
+else
+  pass "the partial doesn't start the Python helper"
+fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "$HELPER" <<'PY' || status=1
 import importlib.machinery, importlib.util, sys

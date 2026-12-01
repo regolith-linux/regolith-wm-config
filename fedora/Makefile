@@ -37,6 +37,8 @@ check:
 	meson test -C $(BUILDDIR) --print-errorlogs
 	bash tests/check-sway-volumectl.sh
 	bash tests/check-wm-partials.sh
+	python3 -B tests/check-binding-none.py
+	bash tests/check-rwm-helpers.sh
 	bash tests/check-sway-polkit-agent.sh
 	bash tests/check-compositor-stop-replaced.sh
 	bash tests/check-sway-clamshell-power.sh
@@ -157,6 +159,8 @@ install-regolith-i3-touchpad-gestures: install-stage
 	$(CP) usr/share/regolith/i3/config.d/61_touchpad_gestures "$(DESTDIR)/usr/share/regolith/i3/config.d/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-i3-touchpad-gestures "$(DESTDIR)/usr/bin/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/rwm/conf.d"
+	$(CP) usr/share/regolith/rwm/conf.d/61_touchpad_gestures.toml "$(DESTDIR)/usr/share/regolith/rwm/conf.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-workspace-memory
@@ -165,6 +169,8 @@ install-regolith-i3-workspace-memory: install-stage
 	$(CP) scripts/regolith-i3-workspace-memory "$(DESTDIR)/usr/bin/"
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/i3/config.d"
 	$(CP) usr/share/regolith/i3/config.d/40_workspace-memory "$(DESTDIR)/usr/share/regolith/i3/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/rwm/conf.d"
+	$(CP) usr/share/regolith/rwm/conf.d/40_workspace-memory.toml "$(DESTDIR)/usr/share/regolith/rwm/conf.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-rofi
@@ -243,6 +249,8 @@ install-regolith-sway-next-workspace: install-stage
 install-regolith-wm-swap-focus: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/common/config.d"
 	$(CP) usr/share/regolith/common/config.d/40_i3-swap-focus "$(DESTDIR)/usr/share/regolith/common/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/rwm/conf.d"
+	$(CP) usr/share/regolith/rwm/conf.d/40_i3-swap-focus.toml "$(DESTDIR)/usr/share/regolith/rwm/conf.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-i3xrocks

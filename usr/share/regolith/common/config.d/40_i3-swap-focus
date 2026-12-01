@@ -2,4 +2,9 @@
 set_from_resource $wm.binding.swap_focus wm.binding.swap_focus period
 bindsym $mod+$wm.binding.swap_focus exec --no-startup-id pkill -USR1 -F "${XDG_RUNTIME_DIR}/swap_focus.pid"
 
-exec --no-startup-id i3-swap-focus
+# rwm's focus module, switched on by /usr/share/regolith/rwm/conf.d/40_i3-swap-focus.toml,
+# writes swap_focus.pid and toggles focus on SIGUSR1, as i3-swap-focus did, so
+# the binding above and other configurations that signal it keep working.
+# exec_always, so that an i3 restart starts the daemon if it isn't running; a
+# second daemon exits at once.
+exec_always --no-startup-id exec rwm daemon
