@@ -1,0 +1,19 @@
+#!/bin/sh
+# Start the MATE polkit authentication agent for the sway session.
+#
+# Its location differs between distributions: Debian and Ubuntu's
+# mate-polkit-bin add a mate-polkit command; the agent itself is in
+# /usr/libexec (Debian 12 and later, Ubuntu 24.04 and later, Fedora) or in
+# /usr/lib/<triplet>/polkit-mate (Ubuntu 22.04 and Mint 21). The first one
+# found is started; arguments are passed on.
+if command -v mate-polkit > /dev/null 2>&1; then
+  exec mate-polkit "$@"
+fi
+for agent in /usr/libexec/polkit-mate-authentication-agent-1 \
+             /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do
+  if [ -x "$agent" ]; then
+    exec "$agent" "$@"
+  fi
+done
+echo "regolith-sway-polkit-agent: the MATE polkit agent is not installed" >&2
+exit 1
