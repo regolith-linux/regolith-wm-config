@@ -374,7 +374,11 @@ failures=0
 # cases still run.
 wms="i3"
 sway_check_dir=$(mktemp -d)
-if sway_check=$(XDG_RUNTIME_DIR=$sway_check_dir WLR_BACKENDS=headless WLR_RENDERER=pixman \
+if [ ! -e /usr/share/regolith/sway/config.d/81_gsd_integrations ]; then
+    # regolith-sway-gsd is not installable on some releases (it needs newer
+    # powerd, inputd and displayd than their archives carry)
+    log "SKIP sway: regolith-sway-gsd is not installed here"
+elif sway_check=$(XDG_RUNTIME_DIR=$sway_check_dir WLR_BACKENDS=headless WLR_RENDERER=pixman \
         sway -C -c /etc/regolith/sway/config 2>&1); then
     wms="i3 sway"
 else
