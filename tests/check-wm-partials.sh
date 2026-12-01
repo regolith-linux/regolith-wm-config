@@ -3,6 +3,7 @@
 # root configurations:
 # - both root configurations include its output, and regolith-wm-config, which
 #   both root config packages depend on, installs it;
+# - every include sway reads is one argument, as sway before 1.11 requires;
 # - a user partial replaces shipped partials of the same name in the slot of
 #   the first, an empty file or a link to /dev/null switches them off, and
 #   the session folder wins over the common one;
@@ -17,16 +18,33 @@ status=0
 fail() { echo "FAIL: $*"; status=1; }
 pass() { echo "ok: $*"; }
 
+# sway before 1.11 takes exactly one argument after include, so the sway
+# line is quoted; i3 reads the rest of the line as the pattern.
+declare -A include_line=(
+  [i3]='include $(/usr/bin/regolith-wm-partials i3)'
+  [sway]='include "$(/usr/bin/regolith-wm-partials sway)"'
+)
 for wm in i3 sway; do
-  if grep -qxF "include \$(/usr/bin/regolith-wm-partials $wm)" "etc/regolith/$wm/config"; then
+  if grep -qxF "${include_line[$wm]}" "etc/regolith/$wm/config"; then
     pass "the $wm root config includes the partials in force"
   else
-    fail "etc/regolith/$wm/config doesn't include regolith-wm-partials $wm"
+    fail "etc/regolith/$wm/config doesn't include regolith-wm-partials $wm as: ${include_line[$wm]}"
   fi
   if grep -qE '^include .*/config\.d/\*' "etc/regolith/$wm/config"; then
     fail "etc/regolith/$wm/config still includes a config.d folder directly"
   fi
 done
+# Every include that sway reads must be one argument: a word without blanks,
+# or one quoted string.
+bad_includes=$(grep -HnE '^[[:space:]]*include[[:space:]]' etc/regolith/sway/config \
+    usr/share/regolith/common/config.d/* usr/share/regolith/sway/config.d/* \
+  | grep -vE ':[[:space:]]*include[[:space:]]+([^[:space:]"'\'']+|"[^"]*"|'\''[^'\'']*'\'')[[:space:]]*$' || true)
+if [ -z "$bad_includes" ]; then
+  pass "every include sway reads has one argument"
+else
+  fail "includes that sway before 1.11 rejects (more than one argument):"
+  printf '  %s\n' "$bad_includes"
+fi
 if grep -qxF "scripts/regolith-wm-partials /usr/bin" debian/install; then
   pass "regolith-wm-config installs the helper"
 else

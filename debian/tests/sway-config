@@ -1,0 +1,155 @@
+#!/bin/bash
+#
+# Loads the installed Regolith sway configuration with this release's sway
+# in check mode (sway -C -d, wlroots' headless backend), as a session would
+# read it at start and on reload:
+#
+#  - the shipped configuration loads without errors, and sway reads the
+#    partials in force from the file regolith-wm-partials writes;
+#  - a user partial with the name of a shipped one replaces it, and a link
+#    to /dev/null switches it off;
+#  - with nowhere to write that file the helper prints every shipped
+#    partial's path on one line, and sway loads each of them.
+#
+# sway before 1.11 takes exactly one argument after include, so a root
+# configuration line that only newer sway accepts fails here on the releases
+# that ship an older one.
+
+set -u
+
+CONFIG=/etc/regolith/sway/config
+SHIPPED_DIRS="/usr/share/regolith/common/config.d /usr/share/regolith/sway/config.d"
+# A shipped partial with bindings of its own, from regolith-wm-navigation
+PARTIAL=30_navigation
+PARTIAL_PATH=/usr/share/regolith/common/config.d/$PARTIAL
+
+status=0
+fail() { echo "FAIL: $*"; status=1; }
+pass() { echo "ok: $*"; }
+
+echo "sway: $(sway --version 2>&1)"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# check-sway NAME [VAR=value ...]: run sway -C -d on the installed
+# configuration with a fresh home and runtime folder; the log goes to
+# $work/NAME.log and the bindings sway made to $work/NAME.bound
+check_sway() {
+    local name=$1
+    shift
+    mkdir -p "$work/$name/home" "$work/$name/run"
+    chmod 700 "$work/$name/run"
+    if [ -d "$work/user" ]; then
+        mkdir -p "$work/$name/home/.config"
+        cp -a "$work/user" "$work/$name/home/.config/regolith3"
+    fi
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin USER="$(id -un)" \
+        HOME="$work/$name/home" XDG_RUNTIME_DIR="$work/$name/run" \
+        WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+        "$@" sway -C -d -c "$CONFIG" > "$work/$name.log" 2>&1
+    local rc=$?
+    sed -nE 's/.*bindsym - Bound (.*) to command .*/\1/p' "$work/$name.log" | sort -u > "$work/$name.bound"
+    if grep -q 'Error on line' "$work/$name.log"; then
+        fail "$name: sway reports errors in the configuration:"
+        grep 'Error on line' "$work/$name.log" | sed -E 's/^ *[0-9:.]+ /  /'
+    elif [ "$rc" != 0 ]; then
+        fail "$name: sway -C exited with $rc"
+        tail -n 20 "$work/$name.log"
+    else
+        pass "$name: sway loads the configuration without errors"
+    fi
+}
+
+loaded() { # log, path: sway read that file
+    grep -qF "Loading config from $2" "$1"
+}
+
+shipped=()
+for dir in $SHIPPED_DIRS; do
+    for f in "$dir"/*; do
+        [ -f "$f" ] && shipped+=("$f")
+    done
+done
+echo "shipped partials: ${#shipped[@]}"
+[ -f "$PARTIAL_PATH" ] || fail "$PARTIAL_PATH is not installed"
+
+# 1. The shipped configuration
+check_sway shipped
+partials_file=$work/shipped/run/regolith3/wm-partials/sway
+if loaded "$work/shipped.log" "$partials_file"; then
+    pass "shipped: sway reads the partials in force from $partials_file"
+else
+    fail "shipped: sway did not read $partials_file"
+fi
+missing=0
+for f in "${shipped[@]}"; do
+    grep -qxF "# $f" "$partials_file" 2>/dev/null || { echo "  not in force: $f"; missing=1; }
+done
+[ "$missing" = 0 ] && pass "shipped: every shipped partial is in force"
+[ "$missing" = 0 ] || fail "shipped: shipped partials are missing from $partials_file"
+if [ -s "$work/shipped.bound" ]; then
+    pass "shipped: sway makes $(wc -l < "$work/shipped.bound") bindings"
+else
+    fail "shipped: sway makes no bindings"
+fi
+
+# Bindings that only the shipped partial makes
+own_bindings() { # bound file of a run without the partial
+    comm -23 "$work/shipped.bound" "$1"
+}
+
+# 2. A user partial replaces the shipped one of the same name
+rm -rf "$work/user"
+mkdir -p "$work/user/sway/config.d"
+printf 'bindsym Mod4+Shift+Ctrl+F12 nop regolith-autopkgtest\n' > "$work/user/sway/config.d/$PARTIAL"
+check_sway replaced
+if grep -qxF 'Mod4+Shift+Ctrl+F12' "$work/replaced.bound"; then
+    pass "replaced: sway makes the user partial's binding"
+else
+    fail "replaced: the user partial's binding is missing"
+fi
+if [ -n "$(own_bindings "$work/replaced.bound")" ]; then
+    pass "replaced: the shipped $PARTIAL's bindings are gone ($(own_bindings "$work/replaced.bound" | wc -l))"
+else
+    fail "replaced: the shipped $PARTIAL is still loaded"
+fi
+
+# 3. A link to /dev/null switches the shipped partial off
+rm -rf "$work/user"
+mkdir -p "$work/user/common-wm/config.d"
+ln -s /dev/null "$work/user/common-wm/config.d/$PARTIAL"
+check_sway switched-off
+gone=$(own_bindings "$work/switched-off.bound" | wc -l)
+extra=$(comm -13 "$work/shipped.bound" "$work/switched-off.bound" | wc -l)
+if [ "$gone" -gt 0 ] && [ "$extra" = 0 ]; then
+    pass "switched-off: only the shipped $PARTIAL's bindings are gone ($gone)"
+else
+    fail "switched-off: $gone bindings gone, $extra new ones"
+fi
+rm -rf "$work/user"
+
+# 4. Nowhere to write: the helper prints every shipped partial's path.
+# Files where its folders would go block both of its output places, and
+# leave the runtime folder and the home as sway needs them.
+mkdir -p "$work/fallback/home/.cache" "$work/fallback/run"
+touch "$work/fallback/run/regolith3" "$work/fallback/home/.cache/regolith3"
+check_sway fallback
+if [ -e "$work/fallback/run/regolith3/wm-partials/sway" ] \
+        || [ -e "$work/fallback/home/.cache/regolith3/wm-partials/sway" ]; then
+    fail "fallback: the helper still wrote the partials file"
+fi
+missing=0
+for f in "${shipped[@]}"; do
+    loaded "$work/fallback.log" "$f" || { echo "  not loaded: $f"; missing=1; }
+done
+[ "$missing" = 0 ] && pass "fallback: sway loads all ${#shipped[@]} shipped partials from one include line"
+[ "$missing" = 0 ] || fail "fallback: sway did not load every shipped partial"
+if cmp -s "$work/shipped.bound" "$work/fallback.bound"; then
+    pass "fallback: sway makes the same bindings as with the partials file"
+else
+    fail "fallback: the bindings differ from the shipped run"
+    diff "$work/shipped.bound" "$work/fallback.bound" | head -n 20
+fi
+
+exit $status

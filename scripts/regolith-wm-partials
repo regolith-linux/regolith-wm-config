@@ -4,9 +4,12 @@
   regolith-wm-partials i3|sway
 
 The root configurations call this from an include line,
-`include $(/usr/bin/regolith-wm-partials i3)`, so it runs whenever the
+`include $(/usr/bin/regolith-wm-partials i3)` and
+`include "$(/usr/bin/regolith-wm-partials sway)"`, so it runs whenever the
 window manager reads its configuration: at start, on reload, on i3 restart
-and in check mode.
+and in check mode. The sway line is quoted because sway before 1.11 takes
+exactly one argument after include; it removes the quotes before expanding
+the line, so the output is split the same way in both sessions.
 
 The partials come from four folders, read in this order:
 

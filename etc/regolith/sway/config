@@ -173,7 +173,10 @@ set_from_resource $wm.binding.move_down wm.binding.move_down Shift+j
 # ~/.config/regolith3/{common-wm,sway}/config.d. A user partial with the name
 # of a shipped one replaces it, or switches it off when empty or a link to
 # /dev/null; other user partials follow the shipped ones.
-include $(/usr/bin/regolith-wm-partials sway)
+# The quotes make it one argument: sway before 1.11 (Ubuntu 22.04 to 25.10,
+# Debian 13) rejects an include with more than one. sway strips them before
+# expanding the line, so the helper's output is still split into paths.
+include "$(/usr/bin/regolith-wm-partials sway)"
 
 # The same file again, for the keybinding viewer, which reads this config
 # itself and does not run commands. sway includes a file only once.
