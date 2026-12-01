@@ -1,0 +1,21 @@
+#!/bin/sh
+# Have the kanshi of this sway session re-read its configuration and apply
+# the matching profile again, which kanshi does on SIGHUP. sway runs this on
+# every start and reload in a standalone session (REGOLITH_SESSION_MODE=
+# standalone, see regolith-sway-publish-display-env), where the session runs
+# its own kanshi instead of regolith-init-kanshi.service.
+#
+# The same user may have another session with its own kanshi, so only this
+# user's kanshi processes started for this session's Wayland display
+# (WAYLAND_DISPLAY in their environment) are signalled. With none running
+# there is nothing to do.
+
+[ -n "${WAYLAND_DISPLAY-}" ] || exit 0
+
+for pid in $(pgrep -x -U "$(id -u)" kanshi); do
+    if cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' \
+        | grep -qxF "WAYLAND_DISPLAY=$WAYLAND_DISPLAY"; then
+        kill -HUP "$pid" 2>/dev/null
+    fi
+done
+exit 0

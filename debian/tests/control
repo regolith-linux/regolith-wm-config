@@ -44,3 +44,19 @@ Depends: regolith-sway-root-config,
   regolith-wm-workspace-config,
   sway-regolith
 Restrictions: allow-stderr, skip-not-installable
+
+Tests: session-mode
+Depends: regolith-i3-root-config,
+  regolith-sway-root-config,
+  regolith-sway-gsd,
+  regolith-sway-screensharing,
+  dbus-bin,
+  dbus-daemon,
+  gir1.2-glib-2.0,
+  libglib2.0-bin,
+  procps,
+  python3,
+  python3-gi,
+  xvfb,
+  xwayland
+Restrictions: allow-stderr

@@ -156,6 +156,8 @@ include $(/usr/bin/regolith-wm-partials i3)
 
 # Start the systemd target manually is the session is not started by systemd
 # Notify systemd about successful session start otherwise
-exec --no-startup-id [ -z "${NOTIFY_SOCKET-}" ] \
+# A standalone session (REGOLITH_SESSION_MODE=standalone, see
+# 10_dbus-activation) runs outside the service manager and does neither.
+exec --no-startup-id [ "${REGOLITH_SESSION_MODE-}" = standalone ] || ( [ -z "${NOTIFY_SOCKET-}" ] \
   && systemctl --user start regolith-x11.target \
-  || systemd-notify --ready
+  || systemd-notify --ready )

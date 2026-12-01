@@ -1,0 +1,403 @@
+#!/bin/bash
+#
+# Loads the installed Regolith i3 and sway configurations (i3 on Xvfb, sway
+# on wlroots' headless backend) with stand-ins that record every write to
+# the user's systemd service manager and to gnome-session:
+#
+#  - systemctl and systemd-notify on PATH, recording their arguments;
+#  - dbus-update-activation-environment on PATH, recording its arguments
+#    and then running the real one;
+#  - org.freedesktop.systemd1 and org.gnome.SessionManager on the session's
+#    private D-Bus bus, recording SetEnvironment (from
+#    dbus-update-activation-environment --systemd) and Setenv;
+#  - two kanshi processes for sway, one for the session's Wayland display
+#    and one for another display, recording SIGHUP.
+#
+# Each session runs on its own bus, once started by systemd (NOTIFY_SOCKET
+# set), once without it, and twice with REGOLITH_SESSION_MODE=standalone
+# (with and without NOTIFY_SOCKET). The first two must make exactly the
+# calls they made before standalone mode existed. A standalone session must
+# make none: it only updates the activation environment of its own bus,
+# which a D-Bus activated probe on that bus reads back, and on a sway reload
+# it signals only the kanshi of its own display.
+
+set -u
+
+if [ "${1-}" = --case ]; then
+    CASE_MODE=1
+else
+    CASE_MODE=0
+fi
+
+SELF=$(readlink -f "$0")
+TIMEOUT=30
+
+log() { printf '%s\n' "$*"; }
+
+# ---------------------------------------------------------------------------
+# One session, run inside its own dbus-daemon: --case WM MODE DIR
+# ---------------------------------------------------------------------------
+PIDS=()
+CASE_RECORD=""
+
+# Stop what the case started, and whatever the session's exec commands left
+# running (they all have RECORD=<this case's record> in their environment)
+stop_all() {
+    local p
+    for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
+    for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null; done
+    [ -n "$CASE_RECORD" ] || return 0
+    for p in /proc/[0-9]*; do
+        [ "${p#/proc/}" != $$ ] || continue
+        if tr '\0' '\n' 2>/dev/null < "$p/environ" | grep -qxF "RECORD=$CASE_RECORD"; then
+            kill "${p#/proc/}" 2>/dev/null
+        fi
+    done
+}
+
+run_case() {
+    local wm=$1 mode=$2 dir=$3
+    local record=$dir/record bin=$dir/bin
+    CASE_RECORD=$record
+    trap stop_all EXIT
+
+    python3 "$dir/standins.py" "$record" > "$dir/standins.log" 2>&1 &
+    PIDS+=($!)
+    gdbus wait --session --timeout 10 org.gnome.SessionManager || { log "stand-ins did not start"; return 1; }
+    gdbus wait --session --timeout 10 org.freedesktop.systemd1 || { log "stand-ins did not start"; return 1; }
+
+    local -a env=(
+        env -i
+        PATH="$bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        HOME="$dir/home"
+        USER="$(id -un)"
+        XDG_RUNTIME_DIR="$dir/run"
+        DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+        RECORD="$record"
+    )
+    case $mode in
+        systemd)  env+=(NOTIFY_SOCKET="$dir/notify") ;;
+        plain)    ;;
+        standalone) env+=(REGOLITH_SESSION_MODE=standalone) ;;
+        standalone-notify) env+=(REGOLITH_SESSION_MODE=standalone NOTIFY_SOCKET="$dir/notify") ;;
+    esac
+
+    local display="" wl="" sock=""
+    if [ "$wm" = i3 ]; then
+        local n
+        for n in $(seq 90 130); do
+            [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || break
+        done
+        display=:$n
+        Xvfb "$display" -nolisten tcp -screen 0 1280x800x24 > "$dir/xvfb.log" 2>&1 &
+        PIDS+=($!)
+        wait_for "Xvfb" test -S "/tmp/.X11-unix/X$n" || return 1
+        "${env[@]}" DISPLAY="$display" XDG_CURRENT_DESKTOP=Regolith:GNOME-Flashback:GNOME \
+            XDG_SESSION_TYPE=x11 i3 -c /etc/regolith/i3/config > "$dir/wm.log" 2>&1 &
+        PIDS+=($!)
+    else
+        "${env[@]}" XDG_CURRENT_DESKTOP=Regolith-Wayland:GNOME:sway XDG_SESSION_TYPE=wayland \
+            WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            sway -c /etc/regolith/sway/config > "$dir/wm.log" 2>&1 &
+        PIDS+=($!)
+    fi
+
+    # The last exec of the user partials, after all of Regolith's
+    if ! wait_for "the session's exec commands" test -e "$dir/done"; then
+        tail -n 20 "$dir/wm.log"
+        return 1
+    fi
+    settle "$record"
+
+    if [ "$wm" = i3 ]; then
+        sock=$(env DISPLAY="$display" i3 --get-socketpath 2>/dev/null)
+        probe_env "$dir" DISPLAY="$display" I3SOCK="$sock" \
+            XDG_CURRENT_DESKTOP=Regolith:GNOME-Flashback:GNOME || return 1
+    else
+        local f
+        for f in "$dir"/run/wayland-*; do
+            [ -S "$f" ] && wl=${f##*/}
+        done
+        for f in "$dir"/run/sway-ipc.*.sock; do
+            [ -S "$f" ] && sock=$f
+        done
+        [ -n "$wl" ] && [ -n "$sock" ] || { log "no sway sockets"; return 1; }
+        probe_env "$dir" WAYLAND_DISPLAY="$wl" SWAYSOCK="$sock" \
+            XDG_CURRENT_DESKTOP=Regolith-Wayland:GNOME:sway || return 1
+
+        # This session's kanshi and the kanshi of another session
+        env WAYLAND_DISPLAY="$wl" KANSHI_LABEL=this-session RECORD="$record" \
+            "$dir/fake/kanshi" > "$dir/kanshi-1.log" 2>&1 &
+        PIDS+=($!)
+        env WAYLAND_DISPLAY=wayland-other KANSHI_LABEL=other-session RECORD="$record" \
+            "$dir/fake/kanshi" > "$dir/kanshi-2.log" 2>&1 &
+        PIDS+=($!)
+        wait_for "kanshi stand-ins" kanshis_ready "$dir" || return 1
+
+        echo "--- reload" >> "$record"
+        swaymsg -s "$sock" reload > /dev/null || { log "swaymsg reload failed"; return 1; }
+        settle "$record"
+    fi
+    return 0
+}
+
+kanshis_ready() {
+    [ "$(grep -c '^kanshi-ready' "$1/kanshi-ready" 2>/dev/null)" = 2 ]
+}
+
+wait_for() {
+    local what=$1 deadline=$((SECONDS + TIMEOUT))
+    shift
+    until "$@"; do
+        if [ $SECONDS -ge $deadline ]; then
+            log "timed out waiting for $what"
+            return 1
+        fi
+        sleep 0.1
+    done
+}
+
+# Wait until nothing has been recorded for two seconds
+settle() {
+    local file=$1 last=-1 now same=0
+    while [ $same -lt 20 ]; do
+        now=$(stat -c %s "$file" 2>/dev/null || echo 0)
+        if [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; last=$now; fi
+        sleep 0.1
+    done
+}
+
+# Have the bus start a probe service and check the environment it got
+probe_env() {
+    local dir=$1 kv ok=0
+    shift
+    rm -f "$dir/activation-env"
+    gdbus call --session --timeout 5 --dest org.regolith.Test.EnvProbe \
+        --object-path / --method org.freedesktop.DBus.Peer.Ping > /dev/null 2>&1
+    wait_for "the activation probe" test -s "$dir/activation-env" || return 1
+    for kv in "$@"; do
+        if ! grep -qxF "$kv" "$dir/activation-env"; then
+            log "activation environment lacks $kv; has:"
+            grep -E '^(DISPLAY|WAYLAND_DISPLAY|SWAYSOCK|I3SOCK|XDG_CURRENT_DESKTOP)=' "$dir/activation-env" | sed 's/^/    /'
+            ok=1
+        fi
+    done
+    return $ok
+}
+
+if [ $CASE_MODE = 1 ]; then
+    run_case "$2" "$3" "$4"
+    exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+write_fixture() {
+    local dir=$1 wm=$2
+    mkdir -p "$dir/bin" "$dir/fake" "$dir/services" "$dir/run" \
+        "$dir/home/.config/regolith3/$wm/config.d"
+    chmod 700 "$dir/run"
+    # The user's service manager is running, as when the user is logged in
+    # elsewhere (dbus-update-activation-environment --systemd looks for it)
+    mkdir "$dir/run/systemd"
+
+    local tool
+    for tool in systemctl systemd-notify; do
+        cat > "$dir/bin/$tool" <<EOF
+#!/bin/sh
+echo "$tool \$*" >> "\$RECORD"
+EOF
+    done
+    cat > "$dir/bin/dbus-update-activation-environment" <<'EOF'
+#!/bin/sh
+echo "dbus-update-activation-environment $*" >> "$RECORD"
+exec /usr/bin/dbus-update-activation-environment "$@"
+EOF
+
+    # Named kanshi so that pgrep -x kanshi finds it
+    cat > "$dir/fake/kanshi" <<EOF
+#!/usr/bin/python3
+import os, signal, time
+record = os.environ["RECORD"]
+label = os.environ["KANSHI_LABEL"]
+def hup(*_):
+    with open(record, "a") as f:
+        f.write(f"kanshi {label} SIGHUP\n")
+signal.signal(signal.SIGHUP, hup)
+with open("$dir/kanshi-ready", "a") as f:
+    f.write("kanshi-ready\n")
+while True:
+    time.sleep(1)
+EOF
+
+    cat > "$dir/bin/env-probe" <<EOF
+#!/bin/sh
+env > "$dir/activation-env.tmp" && mv "$dir/activation-env.tmp" "$dir/activation-env"
+EOF
+    cat > "$dir/services/org.regolith.Test.EnvProbe.service" <<EOF
+[D-BUS Service]
+Name=org.regolith.Test.EnvProbe
+Exec=$dir/bin/env-probe
+EOF
+    chmod +x "$dir"/bin/* "$dir/fake/kanshi"
+
+    cat > "$dir/bus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$dir</listen>
+  <servicedir>$dir/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+
+    echo "exec touch $dir/done" > "$dir/home/.config/regolith3/$wm/config.d/99-session-mode-test"
+    : > "$dir/record"
+
+    cat > "$dir/standins.py" <<'EOF'
+import sys
+from gi.repository import Gio, GLib
+
+record = sys.argv[1]
+NODES = {
+    "org.gnome.SessionManager": ("/org/gnome/SessionManager", """<node>
+      <interface name="org.gnome.SessionManager">
+        <method name="Setenv"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+      </interface></node>"""),
+    "org.freedesktop.systemd1": ("/org/freedesktop/systemd1", """<node>
+      <interface name="org.freedesktop.systemd1.Manager">
+        <method name="SetEnvironment"><arg type="as" direction="in"/></method>
+        <method name="UnsetEnvironment"><arg type="as" direction="in"/></method>
+        <method name="UnsetAndSetEnvironment">
+          <arg type="as" direction="in"/><arg type="as" direction="in"/></method>
+        <method name="StartUnit">
+          <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+      </interface></node>"""),
+}
+
+def write(line):
+    with open(record, "a") as f:
+        f.write(line + "\n")
+
+def call(conn, sender, path, iface, method, params, invocation):
+    args = params.unpack()
+    if method == "Setenv":
+        write(f"session-manager Setenv {args[0]}")
+    elif method == "SetEnvironment":
+        write("systemd1 SetEnvironment " + " ".join(sorted(a.split("=", 1)[0] for a in args[0])))
+    else:
+        write(f"systemd1 {method} {args!r}")
+    if method == "StartUnit":
+        invocation.return_value(GLib.Variant("(o)", ("/org/freedesktop/systemd1/job/1",)))
+    else:
+        invocation.return_value(None)
+
+def acquired(conn, name):
+    path, xml = NODES[name]
+    register = getattr(conn, "register_object_with_closures2", conn.register_object)
+    register(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], call, None, None)
+
+for name in NODES:
+    Gio.bus_own_name(Gio.BusType.SESSION, name, Gio.BusNameOwnerFlags.NONE, None, acquired, None)
+GLib.MainLoop().run()
+EOF
+}
+
+expected() {
+    local wm=$1 mode=$2
+    if [ "$wm" = i3 ]; then
+        case $mode in
+            systemd|plain)
+                echo "dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY I3SOCK"
+                echo "systemctl --user import-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK"
+                echo "systemd1 SetEnvironment DISPLAY I3SOCK XDG_CURRENT_DESKTOP"
+                if [ "$mode" = systemd ]; then
+                    echo "systemd-notify --ready"
+                else
+                    echo "systemctl --user start regolith-x11.target"
+                fi
+                ;;
+            standalone*)
+                echo "dbus-update-activation-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK"
+                ;;
+        esac
+    else
+        case $mode in
+            systemd|plain)
+                echo "dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK"
+                echo "session-manager Setenv DISPLAY"
+                echo "session-manager Setenv WAYLAND_DISPLAY"
+                echo "systemctl --user import-environment DISPLAY"
+                echo "systemctl --user import-environment XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK"
+                echo "systemctl --user reload-or-restart regolith-init-kanshi.service"
+                echo "systemctl --user start gnome-session-x11-services-ready.target"
+                echo "systemctl start --user xdg-desktop-portal.service"
+                echo "systemd1 SetEnvironment DISPLAY I3SOCK SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
+                if [ "$mode" = systemd ]; then
+                    echo "systemd-notify --ready"
+                else
+                    echo "systemctl --user start regolith-wayland.target"
+                fi
+                echo "--- reload"
+                echo "systemctl --user reload-or-restart regolith-init-kanshi.service"
+                ;;
+            standalone*)
+                echo "dbus-update-activation-environment XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK"
+                echo "--- reload"
+                echo "kanshi this-session SIGHUP"
+                ;;
+        esac
+    fi
+}
+
+# The record, sorted within the part before and the part after "--- reload"
+normalise() {
+    awk '/^--- reload$/ { n++; print n "\t~"; next } { print n+0 "\t" $0 }' "$1" \
+        | sort | cut -f2 | sed 's/^~$/--- reload/'
+}
+
+
+failures=0
+for wm in i3 sway; do
+    for mode in systemd plain standalone standalone-notify; do
+        dir=$WORK/$wm-$mode
+        write_fixture "$dir" "$wm"
+        # Output to a file: a process left behind can't hold up the test
+        env -u DISPLAY -u WAYLAND_DISPLAY -u SWAYSOCK -u I3SOCK -u NOTIFY_SOCKET \
+            -u REGOLITH_SESSION_MODE \
+            dbus-run-session --config-file="$dir/bus.conf" -- \
+            "$SELF" --case "$wm" "$mode" "$dir" > "$dir/case.log" 2>&1 < /dev/null
+        rc=$?
+        if [ $rc -ne 0 ]; then
+            log "FAIL $wm $mode: the session did not run"
+            failures=$((failures + 1))
+        elif diff -u <(expected "$wm" "$mode" | normalise /dev/stdin) <(normalise "$dir/record") \
+                > "$dir/diff"; then
+            log "PASS $wm $mode"
+            continue
+        else
+            log "FAIL $wm $mode: recorded calls differ (- expected, + recorded)"
+            sed 's/^/    /' "$dir/diff"
+            failures=$((failures + 1))
+        fi
+        log "  test output:"
+        sed 's/^/    /' "$dir/case.log"
+        log "  window manager log (end):"
+        tail -n 15 "$dir/wm.log" 2>/dev/null | sed 's/^/    /'
+    done
+done
+
+if [ $failures -ne 0 ]; then
+    log "$failures case(s) failed"
+    exit 1
+fi
+log "all cases passed"
