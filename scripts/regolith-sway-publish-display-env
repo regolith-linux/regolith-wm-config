@@ -5,10 +5,24 @@
 # gnome-session Setenv is only accepted during Initialization, which ends
 # when this unit reports READY. Sway exec is asynchronous, so Setenv and
 # notify must run in one process.
+#
+# regolith-session sets REGOLITH_SESSION_MODE=standalone in a session that
+# runs outside the user's systemd service manager and gnome-session, such as
+# a second session of a user who is already logged in. The service manager
+# and gnome-session belong to the other session, so a standalone session
+# leaves them alone: it publishes the environment only to the activation
+# environment of its own D-Bus bus, and starts and notifies nothing.
 
 set -euo pipefail
 
 VARS=(XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK)
+
+if [[ ${REGOLITH_SESSION_MODE-} == standalone ]]; then
+  if hash dbus-update-activation-environment 2>/dev/null; then
+    dbus-update-activation-environment "${VARS[@]}"
+  fi
+  exit 0
+fi
 
 systemctl --user import-environment "${VARS[@]}"
 
