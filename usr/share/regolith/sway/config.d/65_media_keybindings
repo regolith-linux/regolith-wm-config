@@ -5,6 +5,8 @@
 # then names the device (e.g. "Headphones - Built-in Audio Analog Stereo")
 # unless it is a built-in speaker, as gnome-settings-daemon does in the X11
 # session. With an older avizo it runs plain volumectl, without the name.
+# With Settings > Sound > Over-Amplification on, it also lets the keys raise
+# the volume above 100 %, up to GNOME's maximum, where avizo has volumectl -l.
 set_from_resource $wm.media.volume.step sway.media.volume.step 5
 bindsym --locked XF86AudioRaiseVolume exec regolith-sway-volumectl -u + $wm.media.volume.step
 bindsym --locked XF86AudioLowerVolume exec regolith-sway-volumectl -u - $wm.media.volume.step

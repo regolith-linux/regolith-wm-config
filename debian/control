@@ -407,6 +407,7 @@ Package: regolith-sway-media-keys
 Architecture: any
 Depends: ${misc:Depends},
   gir1.2-glib-2.0,
+  libglib2.0-bin,
   libgtk-3-bin,
   playerctl,
   python3,
