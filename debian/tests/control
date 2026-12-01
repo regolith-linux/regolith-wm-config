@@ -48,7 +48,7 @@ Restrictions: allow-stderr, skip-not-installable
 Tests: session-mode
 Depends: regolith-i3-root-config,
   regolith-sway-root-config,
-  regolith-sway-gsd,
+  regolith-sway-gsd | regolith-sway-root-config,
   regolith-sway-screensharing,
   dbus-bin,
   dbus-daemon,
