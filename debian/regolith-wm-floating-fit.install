@@ -1,0 +1,2 @@
+scripts/regolith-wm-floating-fit usr/bin
+usr/share/regolith/common/config.d/45_floating-window-fit
