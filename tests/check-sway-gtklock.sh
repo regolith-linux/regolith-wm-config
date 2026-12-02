@@ -7,14 +7,31 @@
 set -eu
 
 SCRIPTS=$PWD/scripts
-CONFIG_VALUE=${GTKLOCK_CONFIG_VALUE:-debian/build-gtklock-pam-conversation/gtklock-config-value}
-if [ ! -x "$CONFIG_VALUE" ]; then
-    echo "check-sway-gtklock: no gtklock config reader at $CONFIG_VALUE: build first" >&2
-    exit 1
-fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 status=0
+
+# The gtklock config reader: $GTKLOCK_CONFIG_VALUE, else the one debian/rules
+# builds. A packaging that runs this check without building
+# src/gtklock-pam-conversation (Fedora's builds only the scripts) gets one
+# compiled here from the same source. Without a C compiler and GLib to do
+# that, the check is skipped rather than failed.
+CONFIG_VALUE=${GTKLOCK_CONFIG_VALUE:-debian/build-gtklock-pam-conversation/gtklock-config-value}
+if [ ! -x "$CONFIG_VALUE" ]; then
+    if [ -n "${GTKLOCK_CONFIG_VALUE-}" ]; then
+        echo "check-sway-gtklock: no gtklock config reader at $CONFIG_VALUE" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC2046 # pkg-config prints several flags
+    if command -v "${CC:-cc}" > /dev/null && pkg-config --exists glib-2.0 2> /dev/null &&
+        "${CC:-cc}" -o "$WORK/gtklock-config-value" -DGTKLOCK_MODULE_DIR='"/usr/lib/gtklock"' \
+            src/gtklock-pam-conversation/gtklock-config-value.c $(pkg-config --cflags --libs glib-2.0); then
+        CONFIG_VALUE=$WORK/gtklock-config-value
+    else
+        echo "check-sway-gtklock: SKIP: no gtklock config reader at $CONFIG_VALUE, and no C compiler with GLib to build one" >&2
+        exit 0
+    fi
+fi
 
 mkdir -p "$WORK/bin" "$WORK/home" "$WORK/my pictures" "$WORK/no-gtklock"
 : > "$WORK/my pictures/lock screen.png"
