@@ -25,4 +25,5 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-wm-partials.sh
 	bash tests/check-next-workspace.sh
 	bash tests/check-screen-record.sh
+	bash tests/check-floating-fit.sh
 endif
