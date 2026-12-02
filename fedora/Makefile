@@ -33,6 +33,9 @@ check:
 	bash tests/check-i3-screenshot.sh
 	bash tests/check-sway-gsd-keys.sh
 	bash tests/check-sway-volumectl.sh
+	bash tests/check-wm-partials.sh
+	bash tests/check-next-workspace.sh
+	bash tests/check-screen-record.sh
 
 .PHONY: install-regolith-wm-config
 install-regolith-wm-config:
@@ -40,6 +43,8 @@ install-regolith-wm-config:
 	$(CP) scripts/regolith-look-selector "$(DESTDIR)/usr/bin/"
 	$(INSTALL) -d "$(DESTDIR)/usr/lib/regolith"
 	$(CP) scripts/regolith-wm-colour.sh "$(DESTDIR)/usr/lib/regolith/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-wm-partials "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-root-config
@@ -92,6 +97,16 @@ install-regolith-sway-session:
 install-regolith-wm-resize:
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/common/config.d"
 	$(CP) usr/share/regolith/common/config.d/50_resize-mode "$(DESTDIR)/usr/share/regolith/common/config.d/"
+	@$(MAKE) -f fedora/Makefile post-install
+
+.PHONY: install-regolith-wm-screen-recording
+install-regolith-wm-screen-recording:
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-screen-record "$(DESTDIR)/usr/bin/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/i3/config.d"
+	$(CP) usr/share/regolith/i3/config.d/80_screen_recording "$(DESTDIR)/usr/share/regolith/i3/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
+	$(CP) usr/share/regolith/sway/config.d/80_screen_recording "$(DESTDIR)/usr/share/regolith/sway/config.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-wm-user-programs
@@ -383,7 +398,7 @@ install-regolith-wm-quick-toggles:
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install post-install
-install: install-regolith-wm-config install-regolith-i3-root-config install-regolith-sway-root-config install-regolith-i3-default-style install-regolith-sway-default-style install-regolith-i3-session install-regolith-sway-session install-regolith-wm-resize install-regolith-wm-user-programs install-regolith-wm-ftue install-regolith-i3-compositor install-regolith-i3-unclutter install-regolith-i3-touchpad-gestures install-regolith-i3-workspace-memory install-regolith-i3-rofi install-regolith-i3-ilia install-regolith-i3-dbus-activation install-regolith-sway-ilia install-regolith-i3-rofication install-regolith-wm-rofication-ilia install-regolith-i3-control-center-regolith install-regolith-sway-control-center-regolith install-regolith-sway-control-center-gnome install-regolith-i3-control-center-gnome install-regolith-i3-next-workspace install-regolith-sway-next-workspace install-regolith-wm-swap-focus install-regolith-i3-i3xrocks install-regolith-wm-networkmanager install-regolith-wm-base-launchers install-regolith-wm-workspace-config install-regolith-wm-navigation install-regolith-sway-dbus-activation install-regolith-sway-screensharing install-regolith-sway-gsd install-regolith-sway-media-keys install-regolith-sway-i3status-rs install-regolith-sway-background install-regolith-i3-wallpaper-folder install-regolith-wallpaper-cycle install-regolith-sway-polkit install-regolith-sway-polkit-xwayland install-regolith-sway-gtklock install-regolith-sway-audio-idle-inhibit install-regolith-unclutter-xfixes install-regolith-sway-unclutter install-regolith-i3-gaps install-regolith-sway-gaps install-regolith-sway-clamshell install-regolith-sway-kbd-layout install-regolith-sway-grimshot install-regolith-wm-quick-toggles
+install: install-regolith-wm-config install-regolith-i3-root-config install-regolith-sway-root-config install-regolith-i3-default-style install-regolith-sway-default-style install-regolith-i3-session install-regolith-sway-session install-regolith-wm-resize install-regolith-wm-screen-recording install-regolith-wm-user-programs install-regolith-wm-ftue install-regolith-i3-compositor install-regolith-i3-unclutter install-regolith-i3-touchpad-gestures install-regolith-i3-workspace-memory install-regolith-i3-rofi install-regolith-i3-ilia install-regolith-i3-dbus-activation install-regolith-sway-ilia install-regolith-i3-rofication install-regolith-wm-rofication-ilia install-regolith-i3-control-center-regolith install-regolith-sway-control-center-regolith install-regolith-sway-control-center-gnome install-regolith-i3-control-center-gnome install-regolith-i3-next-workspace install-regolith-sway-next-workspace install-regolith-wm-swap-focus install-regolith-i3-i3xrocks install-regolith-wm-networkmanager install-regolith-wm-base-launchers install-regolith-wm-workspace-config install-regolith-wm-navigation install-regolith-sway-dbus-activation install-regolith-sway-screensharing install-regolith-sway-gsd install-regolith-sway-media-keys install-regolith-sway-i3status-rs install-regolith-sway-background install-regolith-i3-wallpaper-folder install-regolith-wallpaper-cycle install-regolith-sway-polkit install-regolith-sway-polkit-xwayland install-regolith-sway-gtklock install-regolith-sway-audio-idle-inhibit install-regolith-unclutter-xfixes install-regolith-sway-unclutter install-regolith-i3-gaps install-regolith-sway-gaps install-regolith-sway-clamshell install-regolith-sway-kbd-layout install-regolith-sway-grimshot install-regolith-wm-quick-toggles
 
 post-install:
 	@if [ -z "$(DESTDIR)" ]; then \

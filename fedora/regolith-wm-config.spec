@@ -18,6 +18,7 @@ BuildRequires:  libxml2
 BuildRequires:  python3-devel
 BuildRequires:  python3-gobject
 
+Requires:       python3
 Requires:       xdg-utils
 Recommends:     regolith-wm-base-launchers
 Recommends:     regolith-wm-ftue
@@ -33,7 +34,7 @@ This is the wm config file for the Regolith desktop environment.
 %package -n regolith-i3-root-config
 Summary:        Regolith i3 root config file
 Requires:       i3
-Requires:       regolith-wm-config
+Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-i3-dbus-activation
 Recommends:     regolith-i3-compositor
 Recommends:     regolith-wm-quick-toggles
@@ -44,6 +45,7 @@ Recommends:     regolith-i3-gaps
 Recommends:     regolith-i3-i3xrocks
 Recommends:     regolith-i3-ilia
 Recommends:     regolith-i3-next-workspace
+Recommends:     regolith-wm-screen-recording
 Recommends:     regolith-i3-session
 Recommends:     regolith-i3-touchpad-gestures
 Recommends:     regolith-i3-workspace-memory
@@ -55,7 +57,7 @@ Basic UI configuration for i3 based on Regolith's default style.
 %package -n regolith-sway-root-config
 Summary:        Regolith sway root config file
 Requires:       sway-regolith
-Requires:       regolith-wm-config
+Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-sway-dbus-activation
 Recommends:     regolith-sway-background
 Recommends:     regolith-wm-quick-toggles
@@ -76,6 +78,7 @@ Recommends:     regolith-sway-screensharing
 Recommends:     regolith-sway-session
 Recommends:     regolith-sway-touchpad-gestures
 Recommends:     regolith-sway-unclutter
+Recommends:     regolith-wm-screen-recording
 
 %description -n regolith-sway-root-config
 Basic UI configuration for sway based on Regolith's default style.
@@ -121,6 +124,22 @@ Requires:       regolith-wm-config
 
 %description -n regolith-wm-resize
 Regolith Desktop resize keybindings
+
+%package -n regolith-wm-screen-recording
+Summary:        Regolith Desktop screen recording keybindings
+Requires:       /usr/bin/ffmpeg
+Requires:       jq
+Requires:       libnotify
+Requires:       pulseaudio-utils
+Requires:       regolith-wm-config
+Requires:       slop
+Requires:       slurp
+Requires:       wf-recorder
+
+%description -n regolith-wm-screen-recording
+Keys that start and stop a recording of the focused output, a selected
+region or the focused window, with desktop sound, in the i3 and sway
+sessions. Recordings are saved to the Videos folder.
 
 %package -n regolith-wm-user-programs
 Summary:        Regolith Desktop custom user programs
@@ -288,18 +307,24 @@ Launch gnome settings app for system management.
 %package -n regolith-i3-next-workspace
 Summary:        easy i3 workspace creation
 Requires:       regolith-wm-config
-Requires:       i3-next-workspace
+Requires:       childe >= 0.1.5
 
 %description -n regolith-i3-next-workspace
 Automatically determine unused workspace to move to.
 
+With the Xresource wm.workspace.app_names set to yes, also names
+each workspace after the apps on it.
+
 %package -n regolith-sway-next-workspace
 Summary:        easy Sway workspace creation
 Requires:       regolith-wm-config
-Requires:       childe
+Requires:       childe >= 0.1.5
 
 %description -n regolith-sway-next-workspace
 Automatically determine unused workspace to move to.
+
+With the Xresource wm.workspace.app_names set to yes, also names
+each workspace after the apps on it.
 
 %package -n regolith-wm-swap-focus
 Summary:        Navigate to last focused window
@@ -321,6 +346,7 @@ Status bar indicator integration.
 %package -n regolith-wm-networkmanager
 Summary:        nm-applet integration with wm
 Requires:       regolith-wm-config
+Requires:       mate-polkit
 Requires:       network-manager-applet
 
 %description -n regolith-wm-networkmanager
@@ -553,6 +579,7 @@ make -f fedora/Makefile check
 
 %files
 /usr/bin/regolith-look-selector
+/usr/bin/regolith-wm-partials
 /usr/lib/regolith/regolith-wm-colour.sh
 
 %files -n regolith-i3-root-config
@@ -580,6 +607,11 @@ make -f fedora/Makefile check
 
 %files -n regolith-wm-resize
 /usr/share/regolith/common/config.d/50_resize-mode
+
+%files -n regolith-wm-screen-recording
+/usr/bin/regolith-screen-record
+/usr/share/regolith/i3/config.d/80_screen_recording
+/usr/share/regolith/sway/config.d/80_screen_recording
 
 %files -n regolith-wm-user-programs
 /usr/share/regolith/common/config.d/90_user-programs
@@ -725,5 +757,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Fri Nov 20 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Wed Dec 02 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
