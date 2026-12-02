@@ -33,13 +33,20 @@ links to them. Names starting with a dot or both starting and ending with
 #, and backup, editor and package-manager remnants, are skipped in all four
 folders.
 
-The partials in force are written one after the other, each under a comment
-naming its source, to a single file in $XDG_RUNTIME_DIR/regolith3/wm-partials
-(or ~/.cache/regolith3/wm-partials without a runtime folder). The file is
-replaced atomically and its path is printed for the include line, so every
-load reads one consistent state and repeated loads reuse the same file. With
-nowhere to write, the shipped partials are printed instead, in the order the
-root configurations included them before.
+The partials in force are copied, each to a file of its own under a comment
+naming its source, to a new folder in $XDG_RUNTIME_DIR/regolith3/wm-partials
+(or ~/.cache/regolith3/wm-partials without a runtime folder), and their
+paths are printed in order for the include line. One file per partial, as
+the root configurations included them before: i3 reads one long file with
+many set_from_resource lines far more slowly than the same lines in several
+files (seconds instead of a tenth of a second for Regolith's partials), and
+the window manager doesn't answer while it reads. Every load gets a folder
+of its own, so it reads one consistent state; the folder of the load before
+is kept for a load that may still be reading it, and older ones are removed.
+The link wm-partials/<wm> points at the newest folder, for readers that
+don't run this helper.
+With nowhere to write, the shipped partials are printed instead, in the
+order the root configurations included them before.
 
 The include line splits the printed text on blanks and doesn't expand
 patterns in it. So a folder whose path has a blank in it is not used for the
@@ -52,8 +59,8 @@ around it ignored), for example `wm.binding.terminal: none`, comments out
 every bindsym and bindcode line whose key combination uses the variable
 set_from_resource reads it into, in every partial in force and in every mode.
 Variables are taken as i3 resolves them before it parses a file: the last
-assignment wins, in the partials or else in the root configuration, even for
-lines above it. i3 has no unbind, and would otherwise report the key none as unknown and two
+assignment in the same partial wins, even for lines above it, else the last
+one in the partials before it, else the one in the root configuration. i3 has no unbind, and would otherwise report the key none as unknown and two
 such bindings as duplicates, with the error bar. Regolith's sway binds
 nothing for the key none by itself, so the sway partials are written as they
 are. The resources are read the way i3 reads them for set_from_resource,
@@ -64,6 +71,7 @@ partials are written unchanged.
 import ctypes
 import os
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -219,16 +227,10 @@ def shipped_paths(shipped_dirs):
             and os.access(os.path.join(directory, name), os.R_OK)]
 
 
-def render(partials):
-    """The partials one after the other, each under a comment naming its source."""
-    out = []
-    for path, contents in partials:
-        source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
-        out.append(b"# " + source + b"\n")
-        out.append(contents)
-        if not contents.endswith(b"\n"):
-            out.append(b"\n")
-    return b"".join(out)
+def render(path, contents):
+    """One partial under a comment naming its source, ending with a newline."""
+    source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
+    return b"# " + source + b"\n" + contents + (b"" if contents.endswith(b"\n") else b"\n")
 
 
 def x_resources(names):
@@ -315,16 +317,18 @@ def logical_lines(contents):
         i = j + 1
 
 
-def resource_variables(files):
+def resource_variables(files, variables=None):
     """{variable: resource} for the variables a set_from_resource last set.
 
     i3 resolves the variables of a file before parsing it: every set and
     set_from_resource line of the file counts and the last one wins, also
-    for uses above it. An included file starts from the values the
-    including file ends with, so files are given in that order. Names are
-    compared in lower case, as i3 replaces them.
+    for uses above it. An included file starts from the values the files
+    read before it end with, so files are given in that order. Names are
+    compared in lower case, as i3 replaces them. variables, if given, holds
+    the state the files start from and is updated in place.
     """
-    variables = {}
+    if variables is None:
+        variables = {}
     for contents in files:
         for _, line in logical_lines(contents):
             match = SET_FROM_RESOURCE.match(line)
@@ -338,22 +342,28 @@ def resource_variables(files):
 def without_none_bindings(partials, root_config, read_resources):
     """partials with the bindings whose key resource is "none" commented out.
 
-    The partials are one file included by the root configuration, so a
-    binding in them sees a variable's last assignment in the partials, or
-    else its last assignment in the root configuration, wherever it stands.
-    A binding goes when any key of its combination is a variable whose last
-    assignment is set_from_resource of a wm.binding.* resource set to
-    "none". Without such a resource the same list is returned.
+    Each partial is a file of its own, included by the root configuration
+    in order, so a binding in a partial sees a variable's last assignment in
+    that partial, or else its last assignment in the partials before it,
+    or else in the root configuration. A binding goes when any key of its
+    combination is a variable whose assignment it sees is set_from_resource
+    of a wm.binding.* resource set to "none". Without such a resource the
+    same list is returned.
     """
-    variables = resource_variables([root_config] + [c for _, c in partials])
-    names = sorted({name for name in variables.values() if name.startswith(KEY_RESOURCES)})
+    state = resource_variables([root_config])
+    seen = []  # the variables each partial sees, in order
+    for _, contents in partials:
+        state = resource_variables([contents], dict(state))
+        seen.append(state)
+    names = sorted({name for variables in seen for name in variables.values()
+                    if name.startswith(KEY_RESOURCES)})
     off = {name for name, value in read_resources(names).items()
            if value.strip().lower() == b"none"}
     if not off:
         return partials
 
     result = []
-    for path, contents in partials:
+    for (path, contents), variables in zip(partials, seen):
         out = []
         for physical, line in logical_lines(contents):
             binding = BINDING.match(line)
@@ -388,19 +398,47 @@ def private_dir(base, sub):
     return directory
 
 
-def write_atomically(directory, name, data):
-    fd, tmp = tempfile.mkstemp(prefix=b"." + name + b".", dir=directory)
+def write_folder(directory, wm, partials):
+    """Write the partials, one file each, to a new folder in directory and
+    return their paths in order. Points the link directory/<wm> at the new
+    folder and removes this session's older folders but the newest of them."""
+    folder = tempfile.mkdtemp(prefix=wm + b".", dir=directory)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, os.path.join(directory, name))
+        paths = []
+        # An empty file keeps the include line valid without any partial.
+        for number, (path, contents) in enumerate(partials or [(b"(none)", b"")]):
+            target = os.path.join(folder, b"%04d" % number)
+            with open(target, "wb") as handle:
+                handle.write(render(path, contents) if partials else b"")
+            paths.append(target)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
         raise
-    return os.path.join(directory, name)
+    older = []
+    for name in os.listdir(directory):
+        entry = os.path.join(directory, name)
+        if entry != folder and name.startswith(wm + b".") and not name[len(wm) + 1:].count(b"."):
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                older.append((st.st_mtime_ns, entry))
+    for _mtime, entry in sorted(older)[:-1]:
+        shutil.rmtree(entry, ignore_errors=True)
+    # A fixed path for readers that don't run the helper (the keybinding
+    # viewer reads the sway config itself); it replaces the single file
+    # earlier versions wrote there.
+    link = os.path.join(directory, wm)
+    try:
+        temporary = os.path.join(directory, b"." + wm + b".link")
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+        os.symlink(os.path.basename(folder), temporary)
+        os.replace(temporary, link)
+    except OSError as error:
+        warn(f"{os.fsdecode(link)}: {error.strerror}")
+    return paths
 
 
 def one_word(path):
@@ -409,7 +447,7 @@ def one_word(path):
 
 
 def write_partials(wm, shipped_dirs, user_dirs):
-    """Write the partials in force and return the file's path, or None."""
+    """Write the partials in force and return their paths, or None."""
     partials = effective_partials(shipped_dirs, user_dirs)
     if wm == b"i3":
         try:
@@ -417,13 +455,12 @@ def write_partials(wm, shipped_dirs, user_dirs):
                 partials, read_regular(I3_ROOT_CONFIG) or b"", x_resources)
         except Exception as error:
             warn(f"bindings set to none are left in: {error}")
-    data = render(partials)
     for variable, sub in OUTPUTS:
         directory = private_dir(os.environb.get(variable, b""), sub)
         if directory is None or not one_word(directory):
             continue
         try:
-            return write_atomically(directory, wm, data)
+            return write_folder(directory, wm, partials)
         except OSError as error:
             warn(f"{os.fsdecode(directory)}: {error.strerror}")
     return None
@@ -446,12 +483,12 @@ def main(argv):
     # The include line gets nothing if this fails, and the session would start
     # without any partial: fall back to the shipped ones on any error.
     try:
-        path = write_partials(wm, shipped_dirs, user_dirs)
+        paths = write_partials(wm, shipped_dirs, user_dirs)
     except Exception as error:
         warn(f"{error}")
-        path = None
-    if path is not None:
-        sys.stdout.buffer.write(path + b"\n")
+        paths = None
+    if paths is not None:
+        sys.stdout.buffer.write(b" ".join(paths) + b"\n")
         return 0
     warn("nowhere to write the partials, loading the shipped ones")
     words = []

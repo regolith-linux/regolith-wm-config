@@ -8,8 +8,10 @@
 #   the first, an empty file or a link to /dev/null switches them off, and
 #   the session folder wins over the common one;
 # - entries that are not partials and remnant names are passed over;
-# - the output file is private, replaced in place, and its path is printed;
-#   with nowhere to write, the shipped partials are printed.
+# - each partial in force is written to a file of its own (one long file is
+#   slow for i3), in a private folder per load, and the paths are printed in
+#   order; older folders go; with nowhere to write, the shipped partials are
+#   printed.
 # Run from the top of the source tree (debian/rules runs it at build time).
 set -eu
 
@@ -44,6 +46,12 @@ if [ -z "$bad_includes" ]; then
 else
   fail "includes that sway before 1.11 rejects (more than one argument):"
   printf '  %s\n' "$bad_includes"
+fi
+# The keybinding viewer doesn't run the helper: it reads the files through the link.
+if grep -qxF 'include $XDG_RUNTIME_DIR/regolith3/wm-partials/sway/*' etc/regolith/sway/config; then
+  pass "the sway root config includes the partials through the link, for the keybinding viewer"
+else
+  fail "etc/regolith/sway/config lacks the include through the link"
 fi
 if grep -qxF "scripts/regolith-wm-partials /usr/bin" debian/install; then
   pass "regolith-wm-config installs the helper"
@@ -114,8 +122,8 @@ check("the fallback lists the same shipped partials, in the same order",
       [os.path.basename(path).decode() for path in p.shipped_paths(shipped_dirs)],
       ["10_a", "20_b", "30_c", "40_d", "60_f", "70_g", "80_h", "20_b", "50_e", "55 space", "56_é"])
 check("each partial comes under its source and ends with a newline",
-      p.render([(b"/a/10_x", b"set $x 1"), (b"/b/20_y", b"set $y 2\n")]),
-      b"# /a/10_x\nset $x 1\n# /b/20_y\nset $y 2\n")
+      [p.render(b"/a/10_x", b"set $x 1"), p.render(b"/b/20_y", b"set $y 2\n")],
+      [b"# /a/10_x\nset $x 1\n", b"# /b/20_y\nset $y 2\n"])
 
 put("user-common", "20_b", b"user 20_b\n")       # replaces both shipped 20_b, once
 put("user-common", "30_c", b"")                   # switches off
@@ -154,19 +162,46 @@ def run(**over):
     e.update(over)
     e = {k: v for k, v in e.items() if v is not None}
     return subprocess.run([sys.argv[1], "sway"], env=e, capture_output=True, text=True)
+base = os.path.join(env["XDG_RUNTIME_DIR"], "regolith3", "wm-partials")
+os.makedirs(base, 0o700)
+with open(os.path.join(base, "sway"), "w") as handle:   # what earlier versions wrote
+    handle.write("old\n")
 first = run()
-out = first.stdout.strip()
-check("the helper prints the file it wrote in the runtime folder", out,
-      os.path.join(env["XDG_RUNTIME_DIR"], "regolith3", "wm-partials", "sway"))
-check("the file is private", stat.S_IMODE(os.stat(out).st_mode) & 0o077, 0)
-run()
-check("another load leaves one file", sorted(os.listdir(os.path.dirname(out))), ["sway"])
+out = first.stdout.split()
+want = [c.decode() for _path, c in p.effective_partials(
+    [b"/usr/share/regolith/common/config.d", b"/usr/share/regolith/sway/config.d"],
+    [os.fsencode(os.path.join(env["HOME"], ".config/regolith3", layer, "config.d")) for layer in ("common-wm", "sway")])]
+check("the helper prints one file per partial, in one folder in the runtime folder",
+      (len(out), len({os.path.dirname(path) for path in out}), os.path.dirname(os.path.dirname(out[0])) if out else None),
+      (max(len(want), 1), 1, base))
+check("each file holds one partial under its source",
+      [open(path, "rb").read().split(b"\n", 1)[1].decode() for path in out] if want else [""], want or [""])
+check("the folder and the files are private",
+      [stat.S_IMODE(os.stat(path).st_mode) & 0o077 for path in [os.path.dirname(out[0])] + out],
+      [0] * (len(out) + 1))
+check("the link sway points at the folder, replacing the file earlier versions wrote",
+      (os.path.islink(os.path.join(base, "sway")), os.path.realpath(os.path.join(base, "sway"))),
+      (True, os.path.realpath(os.path.dirname(out[0]))))
+folders = [os.path.dirname(run().stdout.split()[0]) for _ in range(3)]
+check("every load writes a folder of its own", len(set(folders + [os.path.dirname(out[0])])), 4)
+check("the folder of the load before is kept, older ones are removed",
+      sorted(os.listdir(base)), sorted([os.path.basename(f) for f in folders[-2:]] + ["sway"]))
+check("the link follows the newest folder", os.path.realpath(os.path.join(base, "sway")),
+      os.path.realpath(folders[-1]))
+os.makedirs(os.path.join(env["HOME"], ".config/regolith3/sway/config.d"), exist_ok=True)
+tiny = os.path.join(env["HOME"], ".config/regolith3/sway/config.d", "99_mine")
+with open(tiny, "w") as handle:
+    handle.write("set $mine 1")
+mine = run().stdout.split()
+check("a user partial gets a file of its own, last",
+      open(mine[-1], "rb").read(), ("# %s\nset $mine 1\n" % tiny).encode())
+os.unlink(tiny)
 check("an unknown session is refused",
       subprocess.run([sys.argv[1], "x"], capture_output=True).returncode, 2)
-os.mkdir(env["HOME"], 0o700)
-check("without a runtime folder the file goes under the home",
-      run(XDG_RUNTIME_DIR=None).stdout.strip(),
-      os.path.join(env["HOME"], ".cache", "regolith3", "wm-partials", "sway"))
+os.makedirs(env["HOME"], 0o700, exist_ok=True)
+check("without a runtime folder the files go under the home",
+      os.path.dirname(os.path.dirname(run(XDG_RUNTIME_DIR=None).stdout.split()[0])),
+      os.path.join(env["HOME"], ".cache", "regolith3", "wm-partials"))
 fallback = run(XDG_RUNTIME_DIR=None, HOME=None)
 check("with nowhere to write, the shipped partials are printed",
       fallback.stdout.split(), [os.fsdecode(path) for path in p.shipped_paths(
@@ -177,8 +212,9 @@ odd_home = os.path.join(os.fsencode(work), b"h\xff")
 os.mkdir(odd_home, 0o700)
 odd = subprocess.run([sys.argv[1], "i3"], capture_output=True,
                      env={b"PATH": b"/usr/bin:/bin", b"LANG": b"C.UTF-8", b"HOME": odd_home})
-check("a home that isn't UTF-8 works", (odd.returncode, odd.stdout),
-      (0, os.path.join(odd_home, b".cache/regolith3/wm-partials/i3") + b"\n"))
+check("a home that isn't UTF-8 works",
+      (odd.returncode, os.path.dirname(os.path.dirname(odd.stdout.split()[0])) if odd.stdout.split() else None),
+      (0, os.path.join(odd_home, b".cache/regolith3/wm-partials")))
 
 
 # Any error while gathering the partials falls back to the shipped ones
