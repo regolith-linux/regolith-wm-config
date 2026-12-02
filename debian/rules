@@ -1,5 +1,7 @@
 #!/usr/bin/make -f
 
+include /usr/share/dpkg/pkg-info.mk
+
 # Regolith builds no sway session for Debian 12: sway-regolith, trawl,
 # regolith-inputd, regolith-displayd and regolith-session-sway are not built
 # for bookworm, so the regolith-sway-* packages could never be installed
@@ -9,8 +11,37 @@ ifeq ($(shell . /etc/os-release && echo $$VERSION_CODENAME),bookworm)
 DH_PACKAGES := $(addprefix -N,$(shell dh_listpackages | grep '^regolith-sway-'))
 endif
 
+# The terminal that Super+Enter runs (wm.program.terminal in
+# 15_base_launchers), chosen for the release the package is built for: the
+# distribution of the top debian/changelog entry, which Regolith's builders
+# set to the codename they build for. xdg-terminal-exec opens a new terminal
+# window on every press. Debian 12 (bookworm) and Ubuntu 22.04 (jammy) have no
+# xdg-terminal-exec package, so their builds keep x-terminal-emulator.
+# regolith-wm-base-launchers depends on the package of the same name.
+ifneq (,$(filter bookworm% jammy%,$(DEB_DISTRIBUTION)))
+TERMINAL := x-terminal-emulator
+else
+TERMINAL := xdg-terminal-exec
+endif
+
 %:
 	dh $@ $(DH_PACKAGES)
+
+# Write the terminal into the copy of 15_base_launchers at $(PARTIAL).
+# tests/check-base-launchers.sh runs this target for several releases.
+set-terminal:
+	sed -i 's|^\(set_from_resource [$$]wm[.]program[.]terminal wm[.]program[.]terminal \).*|\1/usr/bin/$(TERMINAL)|' $(PARTIAL)
+	grep -qx 'set_from_resource [$$]wm[.]program[.]terminal wm[.]program[.]terminal /usr/bin/$(TERMINAL)' $(PARTIAL)
+
+override_dh_install:
+	dh_install
+	if [ -d debian/regolith-wm-base-launchers ]; then \
+		$(MAKE) -f debian/rules set-terminal \
+			PARTIAL=debian/regolith-wm-base-launchers/usr/share/regolith/common/config.d/15_base_launchers; \
+	fi
+
+override_dh_gencontrol:
+	dh_gencontrol -- -Vregolith:Terminal=$(TERMINAL)
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
