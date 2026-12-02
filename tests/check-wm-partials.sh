@@ -168,7 +168,8 @@ with open(os.path.join(base, "sway"), "w") as handle:   # what earlier versions 
     handle.write("old\n")
 first = run()
 out = first.stdout.split()
-want = [c.decode() for _path, c in p.effective_partials(
+# Each file ends with a newline, also for a partial that doesn't (sway's 35_gaps)
+want = [(c if c.endswith(b"\n") else c + b"\n").decode() for _path, c in p.effective_partials(
     [b"/usr/share/regolith/common/config.d", b"/usr/share/regolith/sway/config.d"],
     [os.fsencode(os.path.join(env["HOME"], ".config/regolith3", layer, "config.d")) for layer in ("common-wm", "sway")])]
 check("the helper prints one file per partial, in one folder in the runtime folder",
