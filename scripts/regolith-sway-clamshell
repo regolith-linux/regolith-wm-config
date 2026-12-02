@@ -137,6 +137,18 @@ handle_clamshell() {
   fi
 }
 
+# A LID_CLOSE event can arrive after the lid has been opened again: when the
+# lid is closed just after a suspend has started, sway is already frozen and
+# only receives the close event on resume, together with the open event.
+# Acting on it would suspend the system right after it woke up, so skip it
+# when logind reports the lid open. If logind cannot be asked, act as before.
+if [[ "$ACTION_TYPE" == "LID_CLOSE" ]] && \
+   [[ "$( busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+            org.freedesktop.login1.Manager LidClosed 2>/dev/null )" == "b false" ]]; then
+  echo "Lid is open again, ignoring stale lid close event"
+  exit 0
+fi
+
 # The inbuilt display is the first output on a laptop panel connector: eDP,
 # LVDS (older laptops) or DSI (tablets and some small laptops). With none of
 # them, it is empty, not jq's "null", so that the lid close action still runs.
