@@ -33,13 +33,20 @@ links to them. Names starting with a dot or both starting and ending with
 #, and backup, editor and package-manager remnants, are skipped in all four
 folders.
 
-The partials in force are written one after the other, each under a comment
-naming its source, to a single file in $XDG_RUNTIME_DIR/regolith3/wm-partials
-(or ~/.cache/regolith3/wm-partials without a runtime folder). The file is
-replaced atomically and its path is printed for the include line, so every
-load reads one consistent state and repeated loads reuse the same file. With
-nowhere to write, the shipped partials are printed instead, in the order the
-root configurations included them before.
+The partials in force are copied, each to a file of its own under a comment
+naming its source, to a new folder in $XDG_RUNTIME_DIR/regolith3/wm-partials
+(or ~/.cache/regolith3/wm-partials without a runtime folder), and their
+paths are printed in order for the include line. One file per partial, as
+the root configurations included them before: i3 reads one long file with
+many set_from_resource lines far more slowly than the same lines in several
+files (seconds instead of a tenth of a second for Regolith's partials), and
+the window manager doesn't answer while it reads. Every load gets a folder
+of its own, so it reads one consistent state; the folder of the load before
+is kept for a load that may still be reading it, and older ones are removed.
+The link wm-partials/<wm> points at the newest folder, for readers that
+don't run this helper.
+With nowhere to write, the shipped partials are printed instead, in the
+order the root configurations included them before.
 
 The include line splits the printed text on blanks and doesn't expand
 patterns in it. So a folder whose path has a blank in it is not used for the
@@ -48,6 +55,7 @@ cannot be listed.
 """
 
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -191,16 +199,10 @@ def shipped_paths(shipped_dirs):
             and os.access(os.path.join(directory, name), os.R_OK)]
 
 
-def render(partials):
-    """The partials one after the other, each under a comment naming its source."""
-    out = []
-    for path, contents in partials:
-        source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
-        out.append(b"# " + source + b"\n")
-        out.append(contents)
-        if not contents.endswith(b"\n"):
-            out.append(b"\n")
-    return b"".join(out)
+def render(path, contents):
+    """One partial under a comment naming its source, ending with a newline."""
+    source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
+    return b"# " + source + b"\n" + contents + (b"" if contents.endswith(b"\n") else b"\n")
 
 
 def private_dir(base, sub):
@@ -220,19 +222,47 @@ def private_dir(base, sub):
     return directory
 
 
-def write_atomically(directory, name, data):
-    fd, tmp = tempfile.mkstemp(prefix=b"." + name + b".", dir=directory)
+def write_folder(directory, wm, partials):
+    """Write the partials, one file each, to a new folder in directory and
+    return their paths in order. Points the link directory/<wm> at the new
+    folder and removes this session's older folders but the newest of them."""
+    folder = tempfile.mkdtemp(prefix=wm + b".", dir=directory)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, os.path.join(directory, name))
+        paths = []
+        # An empty file keeps the include line valid without any partial.
+        for number, (path, contents) in enumerate(partials or [(b"(none)", b"")]):
+            target = os.path.join(folder, b"%04d" % number)
+            with open(target, "wb") as handle:
+                handle.write(render(path, contents) if partials else b"")
+            paths.append(target)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
         raise
-    return os.path.join(directory, name)
+    older = []
+    for name in os.listdir(directory):
+        entry = os.path.join(directory, name)
+        if entry != folder and name.startswith(wm + b".") and not name[len(wm) + 1:].count(b"."):
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                older.append((st.st_mtime_ns, entry))
+    for _mtime, entry in sorted(older)[:-1]:
+        shutil.rmtree(entry, ignore_errors=True)
+    # A fixed path for readers that don't run the helper (the keybinding
+    # viewer reads the sway config itself); it replaces the single file
+    # earlier versions wrote there.
+    link = os.path.join(directory, wm)
+    try:
+        temporary = os.path.join(directory, b"." + wm + b".link")
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+        os.symlink(os.path.basename(folder), temporary)
+        os.replace(temporary, link)
+    except OSError as error:
+        warn(f"{os.fsdecode(link)}: {error.strerror}")
+    return paths
 
 
 def one_word(path):
@@ -241,14 +271,14 @@ def one_word(path):
 
 
 def write_partials(wm, shipped_dirs, user_dirs):
-    """Write the partials in force and return the file's path, or None."""
-    data = render(effective_partials(shipped_dirs, user_dirs))
+    """Write the partials in force and return their paths, or None."""
+    partials = effective_partials(shipped_dirs, user_dirs)
     for variable, sub in OUTPUTS:
         directory = private_dir(os.environb.get(variable, b""), sub)
         if directory is None or not one_word(directory):
             continue
         try:
-            return write_atomically(directory, wm, data)
+            return write_folder(directory, wm, partials)
         except OSError as error:
             warn(f"{os.fsdecode(directory)}: {error.strerror}")
     return None
@@ -271,12 +301,12 @@ def main(argv):
     # The include line gets nothing if this fails, and the session would start
     # without any partial: fall back to the shipped ones on any error.
     try:
-        path = write_partials(wm, shipped_dirs, user_dirs)
+        paths = write_partials(wm, shipped_dirs, user_dirs)
     except Exception as error:
         warn(f"{error}")
-        path = None
-    if path is not None:
-        sys.stdout.buffer.write(path + b"\n")
+        paths = None
+    if paths is not None:
+        sys.stdout.buffer.write(b" ".join(paths) + b"\n")
         return 0
     warn("nowhere to write the partials, loading the shipped ones")
     words = []
