@@ -1,0 +1,1164 @@
+#!/usr/bin/python3 -s
+"""Regolith's alternate terminal key, Ctrl+Alt+T unless changed.
+
+  regolith-terminal-alt binding i3|sway <combination>
+  regolith-terminal-alt follow i3|sway
+
+The key runs what Super+Enter runs. Its combination comes from the
+wm.binding.terminal_alt resource, in the window managers' own syntax; "none"
+leaves it unbound. Regolith binds it only where the desktop does not own the
+same keys:
+
+  - where the media-keys settings schema has a terminal shortcut key
+    (whatever its value), the desktop's own shortcut runs the terminal and
+    Regolith never binds the key;
+  - otherwise a custom shortcut in the desktop's settings (one listed in its
+    custom-keybindings) on the same keys takes precedence for as long as it
+    is listed with that binding.
+
+binding: the per-session partials call this from an include line,
+`include $(/usr/bin/regolith-terminal-alt binding i3 '$wm.binding.terminal_alt')`,
+so it runs at every load of the configuration (start, reload, i3 restart and
+check mode). It writes the binding in force, or nothing, to a file in
+$XDG_RUNTIME_DIR/regolith3/terminal-alt (or ~/.cache/regolith3/terminal-alt)
+and prints its path. The written binding runs $wm.program.terminal, as
+Super+Enter does; in i3 the modifiers Alt, Super and Logo, which i3 doesn't
+know, are written as Mod1 and Mod4. Beside it goes a state file with the
+combination and whether it is bound. For i3 the file also carries the
+binding's command in a comment, written whether or not the key is bound, so
+that the follower can read it with the variables replaced from i3. The window
+manager waits for this command while it loads its configuration, so while
+the session's follower runs, the desktop's custom shortcuts are read from the
+file it keeps for them beside the binding, not from the settings.
+
+follow: the per-session partials start this with exec_always. It follows
+the desktop's custom shortcuts while the window manager runs and has it
+reload when the key must be bound or released, so a change in the settings
+takes effect in about a second. It writes the custom shortcuts down for the
+binding as soon as they change; in sway, keys a shortcut gives up only when
+they are to be taken back, because sway reads its configuration twice on a
+reload and the second reading must not take them early. One follower runs
+per session: a second one
+leaves at once. It survives i3 restarts and leaves as soon as the window
+manager exits. Where nothing in the settings can change the outcome (no
+media-keys schema, or one with the terminal key) it leaves at once.
+
+In X11 a key grab made while another client holds the same keys fails, and
+neither i3 nor the desktop's shortcut handler tries again by itself; both
+grab their keys anew on a keyboard change. An i3 reload releases all of i3's
+keys when it starts and grabs the new set only when it ends, which takes a
+while with a large configuration. So while i3 hands the keys over or takes
+them back, the follower watches whether anyone holds them, and when they
+are free it writes the X keyboard description back to the server unchanged,
+so that whoever wants them grabs them at once: the desktop's handler while i3
+is still reloading, or i3 after a reload that came before the desktop let go.
+
+Taking the keys back needs an i3 reload, and on a busy machine that alone can
+take several seconds, during which i3 holds none of its keys. So the
+follower holds the keys itself from the moment they are free until the reload
+is done, running the binding's command (as i3 has replaced its variables)
+when they are pressed. Then it lets go and has i3 grab its keys again.
+"""
+
+import ctypes
+import fcntl
+import json
+import os
+import re
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+SESSIONS = ("i3", "sway")
+MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
+CUSTOM_KEYBINDING = MEDIA_KEYS + ".custom-keybinding"
+# Where the binding in force is written: (environment variable, folder)
+OUTPUTS = (("XDG_RUNTIME_DIR", "regolith3/terminal-alt"),
+           ("HOME", ".cache/regolith3/terminal-alt"))
+# The include line's expansion splits the command's output on these
+BLANKS = " \t\n"
+
+# The binding runs the terminal resource through its variable, as the
+# Super+Enter binding in 15_base_launchers does
+COMMAND = "exec --no-startup-id systemd-run --user --scope $wm.program.terminal"
+BINDING = "bindsym {combination} " + COMMAND + "\n"
+# How the command is kept for the follower in i3's binding file
+COMMAND_NOTE = "# regolith-terminal-alt command: "
+
+# Modifier names sway knows and i3 doesn't, as i3 writes them
+I3_MODIFIERS = {"alt": "Mod1", "super": "Mod4", "logo": "Mod4"}
+# What a combination may hold: binding options, then one combination of
+# modifiers and a key name joined by "+"
+OPTION = re.compile(r"--[a-z][a-z-]*(=[A-Za-z0-9_:.-]+)?")
+COMBINATION = re.compile(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*(\+\+|\+plus)?")
+
+# Modifier names in both syntaxes, by the X modifier they stand for. The
+# desktop's virtual modifiers are taken as the usual keymaps place them.
+WM_MODIFIERS = {
+    "shift": "shift", "ctrl": "control", "control": "control",
+    "mod1": "mod1", "alt": "mod1", "mod2": "mod2", "mod3": "mod3",
+    "mod4": "mod4", "super": "mod4", "logo": "mod4", "mod5": "mod5",
+    "lock": "lock", "caps": "lock",
+}
+DESKTOP_MODIFIERS = {
+    "shift": "shift", "shft": "shift",
+    "control": "control", "ctrl": "control", "ctl": "control", "primary": "control",
+    "alt": "mod1", "mod1": "mod1", "meta": "mod1",
+    "mod2": "mod2", "mod3": "mod3", "mod4": "mod4", "mod5": "mod5",
+    "super": "mod4", "hyper": "mod4",
+    "release": None,
+}
+
+# How long the settings must stay unchanged before the follower acts, in ms.
+# A change often comes as several writes. In sway the keys are given up
+# quickly, so that the desktop gets them; they are taken back only after a
+# mirror of the desktop's shortcuts has let go of them, as the mirror's
+# unbinding of its own binding would remove Regolith's. In i3 both happen at
+# once: what the keys do meanwhile is decided by watching them (see above).
+RELEASE_MS = 250
+TAKE_MS = 1000
+I3_SETTLE_MS = 100
+# How often the keys are looked at while i3 hands them over or takes them
+# back, and for how long after the reload they are still watched, in ms
+PROBE_MS = 100
+WATCH_MS = 3000
+# The X modifiers a key grab must also cover, as i3's do: Caps Lock and
+# Num Lock (Mod2 in the usual keymaps)
+X_LOCKS = (0, 2, 16, 2 | 16)
+X_KEY_PRESS = 2
+# How often the follower looks for the window manager again after its
+# connection closed (an i3 restart), in ms
+RECONNECT_MS = 100
+# How often a follower tries to take the session's lock, and how far apart
+LOCK_TRIES = 3
+LOCK_RETRY_MS = 50
+
+IPC_MAGIC = b"i3-ipc"
+IPC_RUN_COMMAND = 0
+IPC_SUBSCRIBE = 2
+IPC_GET_CONFIG = 9
+IPC_GET_BINDING_STATE = 12
+
+
+def warn(message):
+    print("regolith-terminal-alt: " + message, file=sys.stderr)
+
+
+# --- combinations -----------------------------------------------------------
+
+def wm_words(combination):
+    """(options, combination) of a window-manager combination, or None.
+
+    None stands for "none", an unset variable (the common partial switched
+    off) and anything that isn't a combination.
+    """
+    words = combination.split()
+    options = [word for word in words if word.startswith("--")]
+    rest = [word for word in words if not word.startswith("--")]
+    if len(rest) != 1 or rest[0].lower() == "none":
+        return None
+    if not COMBINATION.fullmatch(rest[0]) or not all(OPTION.fullmatch(o) for o in options):
+        return None
+    return options, rest[0]
+
+
+def split_combination(text):
+    """Modifiers and key of a combination; a final "++" is the plus key."""
+    if text.endswith("++"):
+        return text[:-2].split("+") if text[:-2] else [], "plus"
+    *modifiers, key = text.split("+")
+    return modifiers, key
+
+
+def wm_keys(combination):
+    """The keys of a window-manager combination, or None for none/unset."""
+    words = wm_words(combination)
+    if words is None:
+        return None
+    modifiers, key = split_combination(words[1])
+    names = set()
+    for modifier in modifiers:
+        names.add(WM_MODIFIERS.get(modifier.lower(), modifier.lower()))
+    return (frozenset(names), key.lower())
+
+
+def wm_binding(wm, combination):
+    """The combination as the window manager binds it.
+
+    sway knows Alt, Super and Logo; i3 binds the same keys as Mod1 and Mod4.
+    """
+    options, text = wm_words(combination)
+    if wm == "i3":
+        modifiers, key = split_combination(text)
+        text = "+".join([I3_MODIFIERS.get(m.lower(), m) for m in modifiers] + [key])
+    return " ".join(options + [text])
+
+
+def desktop_keys(accelerator):
+    """The keys of a desktop accelerator (<Primary><Alt>t), or None if empty."""
+    names = set()
+    rest = accelerator.strip()
+    while rest.startswith("<"):
+        end = rest.find(">")
+        if end < 0:
+            return None
+        name = rest[1:end].lower()
+        rest = rest[end + 1:]
+        if name in DESKTOP_MODIFIERS:
+            if DESKTOP_MODIFIERS[name]:
+                names.add(DESKTOP_MODIFIERS[name])
+        else:
+            names.add(name)
+    key = rest.strip()
+    if not key:
+        return None
+    return (frozenset(names), key.lower())
+
+
+# --- the desktop's settings ---------------------------------------------------
+
+def load_gio():
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+    except (ImportError, ValueError):
+        return None, None
+    return Gio, GLib
+
+
+def valid_path(path):
+    return path.startswith("/") and path.endswith("/") and "//" not in path
+
+
+class Desktop:
+    """The desktop's media-keys settings, as far as they decide on the key."""
+
+    def __init__(self, Gio):
+        self.Gio = Gio
+        source = Gio.SettingsSchemaSource.get_default()
+        self.schema = source.lookup(MEDIA_KEYS, True) if source else None
+        self.custom_schema = source.lookup(CUSTOM_KEYBINDING, True) if source else None
+        self.settings = None
+        if self.schema is not None and self.schema.has_key("custom-keybindings"):
+            self.settings = Gio.Settings.new_full(self.schema, None, None)
+        self.customs = {}
+
+    def owns_terminal(self):
+        """True where the desktop has its own terminal shortcut key."""
+        return self.schema is not None and self.schema.has_key("terminal")
+
+    def can_change(self):
+        """True if the settings can take the key over while the session runs."""
+        return (not self.owns_terminal() and self.settings is not None
+                and self.custom_schema is not None)
+
+    def custom_paths(self):
+        if self.settings is None or self.custom_schema is None:
+            return []
+        return [path for path in self.settings.get_strv("custom-keybindings")
+                if valid_path(path)]
+
+    def custom(self, path):
+        settings = self.customs.get(path)
+        if settings is None:
+            settings = self.Gio.Settings.new_full(self.custom_schema, None, path)
+            self.customs[path] = settings
+        return settings
+
+    def custom_keys(self):
+        """The keys of every listed custom shortcut with a binding."""
+        keys = set()
+        for path in self.custom_paths():
+            found = desktop_keys(self.custom(path).get_string("binding"))
+            if found is not None:
+                keys.add(found)
+        return keys
+
+    def leaves_to_regolith(self, keys):
+        if keys is None or self.owns_terminal():
+            return False
+        return keys not in self.custom_keys()
+
+
+def wanted(combination, desktop):
+    """True if Regolith binds the combination now."""
+    keys = wm_keys(combination)
+    if keys is None:
+        return False
+    if desktop is None:
+        return True
+    return desktop.leaves_to_regolith(keys)
+
+
+# --- files ----------------------------------------------------------------------
+
+def private_dir(base, sub):
+    """base/sub, created owner-only, or None if unusable. base must exist."""
+    if not base or not os.path.isabs(base) or not os.path.isdir(base):
+        return None
+    directory = os.path.join(base, sub)
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        st = os.lstat(directory)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            return None
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            os.chmod(directory, 0o700)
+    except OSError:
+        return None
+    return directory
+
+
+def output_dir():
+    for variable, sub in OUTPUTS:
+        directory = private_dir(os.environ.get(variable, ""), sub)
+        if directory is not None and not any(c in BLANKS for c in directory):
+            return directory
+    return None
+
+
+def write_atomically(directory, name, data):
+    fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(data)
+        os.replace(tmp, os.path.join(directory, name))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return os.path.join(directory, name)
+
+
+class FollowedDesktop:
+    """The desktop's custom shortcuts as the session's follower keeps them.
+
+    A follower runs only where the desktop has no terminal shortcut key and
+    its custom shortcuts can take the key.
+    """
+
+    def __init__(self, keys):
+        self.keys = keys
+
+    def leaves_to_regolith(self, keys):
+        return keys is not None and keys not in self.keys
+
+
+def follower_lock(directory, wm):
+    return os.path.join(directory, wm + ".follow.lock")
+
+
+def shortcuts_file(directory, wm):
+    return os.path.join(directory, wm + ".shortcuts")
+
+
+def followed_desktop(directory, wm):
+    """The shortcuts the session's follower keeps, or None if none runs.
+
+    A follower removes what an earlier one left when it starts, and writes
+    the shortcuts anew whenever they change.
+    """
+    try:
+        lock = os.open(follower_lock(directory, wm), os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None  # free: no follower runs
+        except OSError:
+            pass
+        with open(shortcuts_file(directory, wm), encoding="utf-8") as handle:
+            data = json.load(handle)
+        return FollowedDesktop({(frozenset(modifiers), key)
+                                for modifiers, key in data["custom_keys"]})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    finally:
+        os.close(lock)
+
+
+def read_state(directory, wm):
+    try:
+        with open(os.path.join(directory, wm + ".state"), encoding="utf-8") as handle:
+            state = json.load(handle)
+        return str(state["combination"]), bool(state["bound"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# --- binding --------------------------------------------------------------------
+
+def binding(wm, combination):
+    directory = output_dir()
+    if directory is None:
+        warn("nowhere to write the binding, leaving the key unbound")
+        print("/dev/null")
+        return 0
+    # The window manager waits for this while it loads its configuration:
+    # while a follower runs, the shortcuts it keeps are used, and the
+    # settings are read here only otherwise.
+    desktop = followed_desktop(directory, wm)
+    if desktop is None:
+        Gio, _GLib = load_gio()
+        if Gio is not None:
+            try:
+                desktop = Desktop(Gio)
+            except Exception as error:  # the key stays Regolith's without settings
+                warn(f"desktop settings unavailable: {error}")
+    bound = wanted(combination, desktop)
+    text = "# regolith-terminal-alt: " + ("bound" if bound else "not bound") + "\n"
+    if wm == "i3":
+        text += COMMAND_NOTE + COMMAND + "\n"
+    if bound:
+        text += BINDING.format(combination=wm_binding(wm, combination))
+    try:
+        path = write_atomically(directory, wm, text)
+        write_atomically(directory, wm + ".state",
+                         json.dumps({"combination": combination, "bound": bound}) + "\n")
+    except OSError as error:
+        warn(f"{directory}: {error.strerror}")
+        print("/dev/null")
+        return 0
+    print(path)
+    return 0
+
+
+# --- the window manager's IPC -----------------------------------------------------
+
+def socket_path(wm):
+    variables = ("SWAYSOCK", "I3SOCK") if wm == "sway" else ("I3SOCK",)
+    for variable in variables:
+        if os.environ.get(variable):
+            return os.environ[variable]
+    try:
+        result = subprocess.run([wm, "--get-socketpath"], capture_output=True,
+                                text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def ipc_connect(path):
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+    try:
+        connection.connect(path)
+    except OSError:
+        connection.close()
+        raise
+    return connection
+
+
+def ipc_send(connection, kind, payload):
+    data = payload.encode()
+    connection.sendall(IPC_MAGIC + struct.pack("=II", len(data), kind) + data)
+
+
+def ipc_receive(connection):
+    def exactly(size):
+        data = b""
+        while len(data) < size:
+            chunk = connection.recv(size - len(data))
+            if not chunk:
+                raise EOFError
+            data += chunk
+        return data
+    header = exactly(len(IPC_MAGIC) + 8)
+    size, kind = struct.unpack("=II", header[len(IPC_MAGIC):])
+    return kind, exactly(size)
+
+
+def peer_pid(connection):
+    creds = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                  struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[0]
+
+
+def alive(pid):
+    """True while the process runs (not when only its exit status is left)."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            fields = handle.read().rsplit(b")", 1)[1].split()
+    except (OSError, IndexError):
+        return False
+    return fields[0] != b"Z"
+
+
+def ipc_request(path, kind, payload=""):
+    connection = ipc_connect(path)
+    try:
+        connection.settimeout(30)
+        ipc_send(connection, kind, payload)
+        _kind, reply = ipc_receive(connection)
+        return json.loads(reply)
+    finally:
+        connection.close()
+
+
+def run_command(path, command):
+    return ipc_request(path, IPC_RUN_COMMAND, command)
+
+
+def loaded_command(path, binding_file):
+    """The binding's command as i3 loaded it, variables replaced, or None.
+
+    It is the command noted in the binding file, as i3's configuration
+    reply has it among the included files.
+    """
+    try:
+        reply = ipc_request(path, IPC_GET_CONFIG)
+    except (OSError, EOFError, ValueError):
+        return None
+    wanted_path = os.path.realpath(binding_file)
+    for included in reply.get("included_configs") or []:
+        if not isinstance(included, dict):
+            continue
+        if os.path.realpath(str(included.get("path", ""))) != wanted_path:
+            continue
+        text = included.get("variable_replaced_contents")
+        for line in str(text or "").splitlines():
+            if line.startswith(COMMAND_NOTE):
+                return line[len(COMMAND_NOTE):].strip() or None
+    return None
+
+
+def regrab(path):
+    """Have i3 grab its keys again, by entering its current mode anew."""
+    try:
+        mode = ipc_request(path, IPC_GET_BINDING_STATE).get("name") or "default"
+        escaped = mode.replace("\\", "\\\\").replace('"', '\\"')
+        replies = run_command(path, f'mode "{escaped}"')
+        if all(reply.get("success") for reply in replies):
+            return
+    except (OSError, EOFError, ValueError, AttributeError):
+        pass
+    refresh_key_grabs()
+
+
+def refresh_key_grabs():
+    """Have the X clients grab their keys again.
+
+    Writing the keyboard description back to the server unchanged is a
+    keyboard change for every client: key grabbers (the desktop's shortcut
+    handler, i3) release their grabs and take them again.
+    """
+    display = os.environ.get("DISPLAY")
+    if not display:
+        return
+    try:
+        dump = subprocess.run(["xkbcomp", "-w", "0", "-xkb", display, "-"],
+                              capture_output=True, timeout=10)
+        if dump.returncode != 0 or not dump.stdout:
+            return
+        subprocess.run(["xkbcomp", "-w", "0", "-", display], input=dump.stdout,
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+class _XErrorEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("display", ctypes.c_void_p),
+                ("resourceid", ctypes.c_ulong), ("serial", ctypes.c_ulong),
+                ("error_code", ctypes.c_ubyte), ("request_code", ctypes.c_ubyte),
+                ("minor_code", ctypes.c_ubyte)]
+
+
+_X_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p,
+                                    ctypes.POINTER(_XErrorEvent))
+X_BAD_ACCESS = 10
+X_MASKS = {"shift": 1, "lock": 2, "control": 4, "mod1": 8, "mod2": 16,
+           "mod3": 32, "mod4": 64, "mod5": 128}
+
+
+class KeyProbe:
+    """Whether some X client holds a grab on the keys of a combination.
+
+    The probe grabs the keys itself: a grab on keys another client holds
+    fails with BadAccess; one that succeeds is released right after.
+    """
+
+    def __init__(self):
+        self.x = None
+        self.display = None
+        self.denied = False
+        try:
+            x = ctypes.CDLL("libX11.so.6")
+        except OSError:
+            return
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x.XDefaultRootWindow.restype = ctypes.c_ulong
+        x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x.XStringToKeysym.restype = ctypes.c_ulong
+        x.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x.XKeysymToKeycode.restype = ctypes.c_ubyte
+        x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x.XGrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        x.XUngrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong]
+        x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x.XPending.argtypes = [ctypes.c_void_p]
+        x.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        x.XConnectionNumber.argtypes = [ctypes.c_void_p]
+        x.XSetErrorHandler.restype = ctypes.c_void_p
+        x.XSetErrorHandler.argtypes = [_X_ERROR_HANDLER]
+        if not os.environ.get("DISPLAY"):
+            return
+        display = x.XOpenDisplay(None)
+        if not display:
+            return
+        self._handler = _X_ERROR_HANDLER(self._on_error)
+        x.XSetErrorHandler(self._handler)
+        self.x = x
+        self.display = display
+        self.root = x.XDefaultRootWindow(display)
+
+    def _on_error(self, _display, event):
+        if event.contents.error_code == X_BAD_ACCESS:
+            self.denied = True
+        return 0
+
+    def keys(self, combination):
+        """(keycode, modifier mask) of a window-manager combination, or None."""
+        if self.x is None:
+            return None
+        words = wm_words(combination)
+        if words is None:
+            return None
+        modifiers, key = split_combination(words[1])
+        mask = 0
+        for modifier in modifiers:
+            name = WM_MODIFIERS.get(modifier.lower())
+            if name not in X_MASKS:
+                return None
+            mask |= X_MASKS[name]
+        for name in (key, key.lower(), key.capitalize()):
+            keysym = self.x.XStringToKeysym(name.encode())
+            if keysym:
+                keycode = self.x.XKeysymToKeycode(self.display, keysym)
+                return (keycode, mask) if keycode else None
+        return None
+
+    def held(self, keys):
+        """True if another client holds the keys, False if they are free.
+
+        The grab and its release go to the server together, so that the
+        probe never holds the keys for longer than the server takes between
+        two requests, however busy this process is.
+        """
+        keycode, mask = keys
+        self.denied = False
+        self.x.XGrabKey(self.display, keycode, mask, self.root, 0, 1, 1)
+        self.x.XUngrabKey(self.display, keycode, mask, self.root)
+        self.x.XSync(self.display, 0)
+        return self.denied
+
+    def bridge(self):
+        """A KeyBridge on a connection of its own, or None."""
+        if self.x is None:
+            return None
+        display = self.x.XOpenDisplay(None)
+        return KeyBridge(self, display) if display else None
+
+
+class KeyBridge:
+    """Holds the keys of a combination for this process, and tells presses.
+
+    It has a connection of its own, so that the probe, which grabs the keys
+    to see whether they are free, finds them held while the bridge has them.
+    """
+
+    def __init__(self, probe, display):
+        self.probe = probe
+        self.x = probe.x
+        self.display = display
+        self.root = self.x.XDefaultRootWindow(display)
+        self.keys = None
+        self.event = ctypes.create_string_buffer(256)  # an XEvent
+
+    def fileno(self):
+        return self.x.XConnectionNumber(self.display)
+
+    @staticmethod
+    def _masks(keys):
+        return sorted({keys[1] | lock for lock in X_LOCKS})
+
+    def grab(self, keys):
+        """Take the keys; False (holding nothing) if another client has them."""
+        keycode = keys[0]
+        self.probe.denied = False
+        for mask in self._masks(keys):
+            self.x.XGrabKey(self.display, keycode, mask, self.root, 0, 1, 1)
+        self.x.XSync(self.display, 0)
+        if self.probe.denied:
+            for mask in self._masks(keys):
+                self.x.XUngrabKey(self.display, keycode, mask, self.root)
+            self.x.XSync(self.display, 0)
+            return False
+        self.keys = keys
+        return True
+
+    def release(self):
+        if self.keys is not None:
+            for mask in self._masks(self.keys):
+                self.x.XUngrabKey(self.display, self.keys[0], mask, self.root)
+            self.x.XSync(self.display, 0)
+            self.keys = None
+
+    def presses(self):
+        """How many presses of the held keys came in since the last call."""
+        count = 0
+        while self.x.XPending(self.display):
+            self.x.XNextEvent(self.display, self.event)
+            kind = int.from_bytes(self.event.raw[:ctypes.sizeof(ctypes.c_int)],
+                                  sys.byteorder, signed=True)
+            if kind == X_KEY_PRESS and self.keys is not None:
+                count += 1
+        return count
+
+
+def launch(path, command):
+    """Run the binding's command as i3 would on a press.
+
+    i3 runs the text after `exec --no-startup-id` with /bin/sh -c, in a
+    session of its own, unless a ";" or "," in it starts further i3 commands
+    (or it is quoted); such a command is handed to i3 to run.
+    """
+    match = re.fullmatch(r"exec\s+--no-startup-id\s+(.*)", command, re.S)
+    shell = match.group(1) if match else ""
+    if shell and not shell.startswith('"') and not any(c in shell for c in ";,\r\n"):
+        try:
+            child = subprocess.Popen(["/bin/sh", "-c", shell], start_new_session=True)
+        except OSError as error:
+            warn(f"cannot run the terminal: {error}")
+            return
+        threading.Thread(target=child.wait, daemon=True).start()
+        return
+
+    def ask_i3():
+        try:
+            run_command(path, command)
+        except (OSError, EOFError, ValueError) as error:
+            warn(f"cannot run the terminal: {error}")
+    threading.Thread(target=ask_i3, daemon=True).start()
+
+
+# --- follow ---------------------------------------------------------------------
+
+class Follower:
+    def __init__(self, wm, directory, path, pid, desktop, Gio, GLib):
+        self.wm = wm
+        self.directory = directory
+        self.path = path
+        self.pid = pid
+        self.desktop = desktop
+        self.Gio = Gio
+        self.GLib = GLib
+        self.loop = GLib.MainLoop()
+        self.watched = {}
+        self.settle_id = 0
+        self.changed_at = 0
+        self.events = None
+        self.events_id = 0
+        self.settle_ms = I3_SETTLE_MS if wm == "i3" else RELEASE_MS
+        self.reloading = False
+        self.probe = None
+        self.watch_id = 0
+        self.watched_keys = None
+        self.watch_until = None
+        self.free_looks = 0
+        self.refreshed = False
+        self.binding_file = os.path.join(directory, wm)
+        self.command = None
+        self.bridge = None
+        self.bridge_keys = None
+        self.bridge_retry_id = 0
+        # The custom shortcuts' keys as last written down, and whether keys
+        # that a shortcut gave up are still among them (sway, see
+        # keep_shortcuts)
+        self.kept = None
+        self.deferred = False
+
+    # settings
+    def watch_settings(self):
+        self.desktop.settings.connect("changed::custom-keybindings", self.on_list_changed)
+        self.on_list_changed()
+
+    def on_list_changed(self, *_args):
+        paths = set(self.desktop.custom_paths())
+        for path in list(self.watched):
+            if path not in paths:
+                settings = self.desktop.custom(path)
+                settings.disconnect(self.watched.pop(path))
+                self.desktop.customs.pop(path, None)
+        for path in paths:
+            if path not in self.watched:
+                settings = self.desktop.custom(path)
+                settings.get_string("binding")
+                self.watched[path] = settings.connect("changed::binding", self.on_changed)
+        self.on_changed()
+
+    def on_changed(self, *_args):
+        self.changed_at = self.GLib.get_monotonic_time()
+        self.keep_shortcuts(exact=self.wm != "sway")
+        self.schedule(self.settle_ms)
+
+    def keep_shortcuts(self, exact=True):
+        """Write the custom shortcuts down for the binding at the next load.
+
+        In sway (exact=False) keys that a shortcut gives up stay written down
+        until Regolith takes them back (see settled). sway reads its
+        configuration twice on a reload, and a change that comes in between
+        would otherwise have the second reading bind the keys at once, before
+        the mirror of the desktop's shortcuts has let go of them.
+        """
+        current = self.desktop.custom_keys()
+        keys = current if exact or self.kept is None else current | self.kept
+        self.deferred = keys != current
+        self.kept = keys
+        data = sorted([sorted(modifiers), key] for modifiers, key in keys)
+        try:
+            write_atomically(self.directory, self.wm + ".shortcuts",
+                             json.dumps({"custom_keys": data}) + "\n")
+        except OSError as error:
+            warn(f"{self.directory}: {error.strerror}")
+            self.kept = None
+            self.deferred = False
+            try:
+                os.unlink(shortcuts_file(self.directory, self.wm))
+            except OSError:
+                pass
+
+    def schedule(self, delay):
+        if self.settle_id:
+            self.GLib.source_remove(self.settle_id)
+        self.settle_id = self.GLib.timeout_add(delay, self.settled)
+
+    def settled(self):
+        self.settle_id = 0
+        state = read_state(self.directory, self.wm)
+        if state is None:
+            return False
+        combination, bound = state
+        bind = wanted(combination, self.desktop)
+        if not bind and self.let_go():
+            # The desktop took the keys again while i3 was taking them back:
+            # its handler grabs them as soon as it is told of a keyboard change.
+            refresh_key_grabs()
+        keys = None
+        if self.wm == "i3":
+            keys = self.key_probe().keys(combination)
+            if keys is not None and bind and (self.reloading or not bound):
+                # i3 holds none of its keys while it reloads: they are held
+                # for it from the moment they are free until a reload that
+                # binds them is done.
+                self.hold_keys(keys)
+        if self.reloading:
+            return False  # looked at again once the reload is done
+        if self.deferred:
+            # sway: keys a shortcut gave up are written down as free only
+            # once the mirror has had its time to let go of them. A release
+            # meanwhile goes ahead; the next look comes after the reload.
+            waited = (self.GLib.get_monotonic_time() - self.changed_at) // 1000
+            if waited >= TAKE_MS:
+                self.keep_shortcuts()
+            elif bind or bind == bound:
+                self.schedule(TAKE_MS - waited)
+                return False
+        if bind == bound:
+            return False
+        if bind and self.wm == "sway":
+            waited = (self.GLib.get_monotonic_time() - self.changed_at) // 1000
+            if waited < TAKE_MS:
+                self.schedule(TAKE_MS - waited)
+                return False
+        if keys is not None and not bind:
+            # i3 lets go of its keys as soon as the reload starts
+            self.watch(keys, None)
+        self.reloading = True
+        threading.Thread(target=self.reload, args=(bound, keys), daemon=True).start()
+        return False
+
+    def reload(self, bound, keys):
+        """Runs in its own thread, so that the keys are watched meanwhile."""
+        try:
+            run_command(self.path, "reload")
+            error = None
+        except (OSError, EOFError, ValueError) as failure:
+            error = failure
+        self.GLib.idle_add(self.reloaded, bound, keys, error)
+        if error is None and self.wm == "i3":
+            self.read_command()
+
+    def read_command(self):
+        """Read the binding's command as i3 loaded it; in a thread of its own."""
+        command = loaded_command(self.path, self.binding_file)
+        if command is not None:
+            self.GLib.idle_add(self.set_command, command)
+
+    def set_command(self, command):
+        self.command = command
+        return False
+
+    def reloaded(self, bound, keys, error):
+        self.reloading = False
+        if error is not None:
+            warn(f"cannot reload {self.wm}: {error}")
+            self.stop_watching(False)
+            if self.let_go():
+                threading.Thread(target=regrab, args=(self.path,), daemon=True).start()
+            return False
+        state = read_state(self.directory, self.wm)
+        if self.wm == "i3" and state is not None:
+            combination, now_bound = state
+            keys = self.key_probe().keys(combination) if now_bound else None
+            held = False
+            if now_bound or not wanted(combination, self.desktop):
+                held = self.let_go()
+            # else the settings changed after the reload read them: the keys
+            # stay held until the reload that is to come binds them.
+            if keys is not None:
+                if held:
+                    # i3's grab at the end of the reload failed while the keys
+                    # were held for it: now that they are free, it grabs again.
+                    threading.Thread(target=regrab, args=(self.path,), daemon=True).start()
+                # i3 has grabbed its keys again, unless the desktop's handler
+                # still held them: watch for them to come free.
+                self.watch(keys, self.now_ms() + WATCH_MS)
+            elif held:
+                refresh_key_grabs()
+            elif self.watch_id:
+                # Handed over: a last look, then the keys are left alone, so
+                # that a late grab by the desktop's handler isn't disturbed.
+                self.stop_watching(True)
+            elif bound != now_bound:
+                refresh_key_grabs()
+        # Look again: the settings may have changed while the window manager
+        # reloaded.
+        self.schedule(self.settle_ms)
+        return False
+
+    # the keys, while i3 hands them over or takes them back
+    def now_ms(self):
+        return self.GLib.get_monotonic_time() // 1000
+
+    def key_probe(self):
+        if self.probe is None:
+            self.probe = KeyProbe()
+        return self.probe
+
+    def watch(self, keys, until):
+        """Watch the keys until a monotonic time in ms (None: until told)."""
+        self.watched_keys = keys
+        self.watch_until = until
+        self.free_looks = 0
+        self.refreshed = False
+        if not self.watch_id:
+            self.watch_id = self.GLib.timeout_add(PROBE_MS, self.look_at_keys)
+
+    def look_at_keys(self):
+        """One look at the keys.
+
+        A keyboard description rewrite makes every client release its grabs
+        and take them again, so the keys can look free for a moment without
+        anyone giving them up. They count as free when two looks in a row
+        find them so, and are offered once each time they come free.
+        """
+        if self.probe.held(self.watched_keys):
+            self.free_looks = 0
+            self.refreshed = False
+        else:
+            self.free_looks += 1
+        last = self.watch_until is not None and self.now_ms() >= self.watch_until
+        if self.free_looks and not self.refreshed and (self.free_looks >= 2 or last):
+            self.refresh()
+        if last:
+            self.watch_id = 0
+            return False
+        return True
+
+    def stop_watching(self, last_look):
+        if self.watch_id:
+            self.GLib.source_remove(self.watch_id)
+            self.watch_id = 0
+            if last_look and not self.refreshed and not self.probe.held(self.watched_keys):
+                self.refresh()
+
+    def refresh(self):
+        refresh_key_grabs()
+        self.refreshed = True
+
+    # the keys, held for Regolith while i3 reloads to take them back
+    def hold_keys(self, keys):
+        """Hold the keys as soon as they are free, until told to let go."""
+        if self.command is None:
+            return  # nothing to run on a press: i3's reload alone binds them
+        if self.bridge is None:
+            self.bridge = self.key_probe().bridge()
+            if self.bridge is None:
+                return
+            self.GLib.io_add_watch(
+                self.bridge.fileno(), self.GLib.PRIORITY_DEFAULT,
+                self.GLib.IOCondition.IN | self.GLib.IOCondition.HUP | self.GLib.IOCondition.ERR,
+                self.on_bridge_event)
+        if self.bridge.keys is not None and self.bridge.keys != keys:
+            self.let_go()
+        self.bridge_keys = keys
+        if not self.bridge_retry_id:
+            self.try_hold()
+
+    def try_hold(self):
+        self.bridge_retry_id = 0
+        if self.bridge_keys is None or self.bridge.keys is not None:
+            return False
+        if self.bridge.grab(self.bridge_keys):
+            self.take_presses()
+        else:
+            # The desktop's handler has not let go yet
+            self.bridge_retry_id = self.GLib.timeout_add(PROBE_MS, self.try_hold)
+        return False
+
+    def let_go(self):
+        """Stop holding the keys, or trying to; True if they were held."""
+        self.bridge_keys = None
+        if self.bridge_retry_id:
+            self.GLib.source_remove(self.bridge_retry_id)
+            self.bridge_retry_id = 0
+        if self.bridge is None or self.bridge.keys is None:
+            return False
+        self.take_presses()  # a press that came in before counts
+        self.bridge.release()
+        return True
+
+    def on_bridge_event(self, _fd, condition):
+        if condition & (self.GLib.IOCondition.HUP | self.GLib.IOCondition.ERR):
+            return False
+        self.take_presses()
+        return True
+
+    def take_presses(self):
+        for _press in range(self.bridge.presses()):
+            if self.command is not None:
+                launch(self.path, self.command)
+
+    # the window manager
+    def subscribe(self):
+        try:
+            connection = ipc_connect(self.path)
+            ipc_send(connection, IPC_SUBSCRIBE, '["shutdown"]')
+            ipc_receive(connection)
+        except (OSError, EOFError):
+            return False
+        self.events = connection
+        self.events_id = self.GLib.io_add_watch(
+            connection.fileno(), self.GLib.PRIORITY_DEFAULT,
+            self.GLib.IOCondition.IN | self.GLib.IOCondition.HUP | self.GLib.IOCondition.ERR,
+            self.on_event)
+        return True
+
+    def on_event(self, _fd, condition):
+        try:
+            if condition & self.GLib.IOCondition.IN:
+                ipc_receive(self.events)
+                return True
+        except (OSError, EOFError):
+            pass
+        self.events.close()
+        self.events = None
+        self.events_id = 0
+        self.GLib.timeout_add(RECONNECT_MS, self.reconnect)
+        return False
+
+    def reconnect(self):
+        if not alive(self.pid):
+            self.loop.quit()
+            return False
+        if self.subscribe():
+            if self.let_go():
+                # The restarted i3 could not grab the keys held for it
+                threading.Thread(target=regrab, args=(self.path,), daemon=True).start()
+            if self.wm == "i3":
+                threading.Thread(target=self.read_command, daemon=True).start()
+            # An i3 restart reloaded the binding; look at the settings again.
+            self.on_changed()
+            return False
+        return True
+
+    def run(self):
+        if not self.subscribe():
+            return 0
+        if self.wm == "i3":
+            self.command = loaded_command(self.path, self.binding_file)
+        self.watch_settings()
+        # Leave when the window manager is gone even if its socket stays open
+        self.GLib.timeout_add(1000, self.check_alive)
+        self.loop.run()
+        return 0
+
+    def check_alive(self):
+        if not alive(self.pid):
+            self.loop.quit()
+            return False
+        return True
+
+
+def follow(wm):
+    directory = output_dir()
+    if directory is None:
+        return 0
+    lock = os.open(follower_lock(directory, wm),
+                   os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    # A binding run looks at the lock for a moment while no follower runs;
+    # only a lock that stays taken means another follower.
+    for attempt in range(LOCK_TRIES):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if attempt == LOCK_TRIES - 1:
+                return 0  # another follower runs for this session
+            time.sleep(LOCK_RETRY_MS / 1000)
+    try:
+        os.unlink(shortcuts_file(directory, wm))  # an earlier follower's
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return 0
+    path = socket_path(wm)
+    if not path:
+        return 0
+    try:
+        connection = ipc_connect(path)
+        pid = peer_pid(connection)
+        connection.close()
+    except OSError:
+        return 0
+    Gio, GLib = load_gio()
+    if Gio is None:
+        return 0
+    desktop = Desktop(Gio)
+    if not desktop.can_change():
+        return 0
+    return Follower(wm, directory, path, pid, desktop, Gio, GLib).run()
+
+
+def main(argv):
+    if len(argv) == 4 and argv[1] == "binding" and argv[2] in SESSIONS:
+        return binding(argv[2], argv[3])
+    if len(argv) == 3 and argv[1] == "follow" and argv[2] in SESSIONS:
+        return follow(argv[2])
+    print("usage: regolith-terminal-alt binding i3|sway <combination>\n"
+          "       regolith-terminal-alt follow i3|sway", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
