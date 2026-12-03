@@ -14,10 +14,12 @@
 # is saved as "Screencast From YYYY-MM-DD HH-MM-SS.mp4" (H.264 4:2:0, AAC) in
 # XDG_VIDEOS_DIR, and never overwrites an existing file.
 #
-# The recorder is wf-recorder on sway and ffmpeg's x11grab on X11. Only the
-# recorder process this script started (its PID and start time are kept in
-# the state file) is ever stopped; other wf-recorder or ffmpeg processes are
-# left alone, and a recorder that died is not taken for a running recording.
+# The recorder is wf-recorder on sway and ffmpeg's x11grab on X11; both
+# encode with libx264, or with libopenh264 where ffmpeg has no libx264
+# (Fedora's ffmpeg-free). Only the recorder process this script started (its
+# PID and start time are kept in the state file) is ever stopped; other
+# wf-recorder or ffmpeg processes are left alone, and a recorder that died is
+# not taken for a running recording.
 
 set -u
 
@@ -322,10 +324,36 @@ wf_recorder_has() {
     [[ $WF_HELP =~ $1([^-a-z]|$) ]]
 }
 
+# Set WF_VIDEO and FF_VIDEO to the video encoder options of wf-recorder and
+# ffmpeg. The encoder is libx264 where ffmpeg has it (Debian, Ubuntu), else
+# libopenh264 (Fedora's ffmpeg-free has no libx264). wf-recorder links the
+# same libavcodec as ffmpeg, so ffmpeg's list of encoders holds for both.
+# With neither, libx264 stays and the recorder's error names it.
+video_encoder() {
+    local encoders
+    [ -z "${FF_VIDEO+set}" ] || return 0
+    encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null </dev/null)
+    if [[ ! $encoders =~ [[:space:]]libx264[[:space:]] &&
+        $encoders =~ [[:space:]]libopenh264[[:space:]] ]]; then
+        # libopenh264 has no presets or tunings, and never holds frames
+        # back. Its default rate control aims at a low bit rate that blurs
+        # text; a constant quantizer (rc_mode off) keeps it sharp, as
+        # libx264's default constant quality does.
+        WF_VIDEO=(-c libopenh264 -x yuv420p -p rc_mode=off)
+        FF_VIDEO=(-c:v libopenh264 -rc_mode off -pix_fmt yuv420p)
+    else
+        WF_VIDEO=(-c libx264 -x yuv420p -p preset=ultrafast)
+        # zerolatency: no frames held back in the encoder, so stopping
+        # has little left to encode.
+        FF_VIDEO=(-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p)
+    fi
+}
+
 # Fill RECORDER (an argument array) for the area, the file and the audio
 # source (empty for none).
 build_recorder() {
     local file=$1 audio=$2
+    video_encoder
     if [ "$SESSION" = sway ]; then
         RECORDER=(wf-recorder)
         # -D: without damage tracking, wf-recorder keeps receiving frames on
@@ -336,7 +364,7 @@ build_recorder() {
         # it ask first; they read the answer from /dev/null (see
         # spawn_recorder), and an empty answer means yes.
         wf_recorder_has --overwrite && RECORDER+=(-y)
-        RECORDER+=(-c libx264 -x yuv420p -p preset=ultrafast)
+        RECORDER+=("${WF_VIDEO[@]}")
         if [ -n "$OUTPUT" ]; then
             RECORDER+=(-o "$OUTPUT")
         else
@@ -358,9 +386,7 @@ build_recorder() {
         if [ -n "$audio" ]; then
             RECORDER+=(-f pulse -i "$audio")
         fi
-        # zerolatency: no frames held back in the encoder, so stopping
-        # has little left to encode.
-        RECORDER+=(-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p)
+        RECORDER+=("${FF_VIDEO[@]}")
         if [ -n "$audio" ]; then
             RECORDER+=(-c:a aac)
         fi
