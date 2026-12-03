@@ -20,10 +20,12 @@ binding: the per-session partials call this from an include line,
 `include $(/usr/bin/regolith-terminal-alt binding i3 '$wm.binding.terminal_alt')`,
 so it runs at every load of the configuration (start, reload, i3 restart and
 check mode). It writes the binding in force, or nothing, to a file in
-$XDG_RUNTIME_DIR/regolith3/terminal-alt (or ~/.cache/regolith3/terminal-alt)
-and prints its path. The written binding runs $wm.program.terminal, as
-Super+Enter does; in i3 the modifiers Alt, Super and Logo, which i3 doesn't
-know, are written as Mod1 and Mod4. Beside it goes a state file with the
+$XDG_RUNTIME_DIR/regolith3/terminal-alt (or ~/.cache/regolith3/terminal-alt,
+or else a folder of the user's own in the temporary folder, so that the key
+stays bound where regolith-wm-partials can write neither and falls back to
+the shipped partials) and prints its path. The written binding runs
+$wm.program.terminal, as Super+Enter does; in i3 the modifiers Alt, Super
+and Logo, which i3 doesn't know, are written as Mod1 and Mod4. Beside it goes a state file with the
 combination and whether it is bound. For i3 the file also carries the
 binding's command in a comment, written whether or not the key is bound, so
 that the follower can read it with the variables replaced from i3. The window
@@ -77,9 +79,13 @@ import time
 SESSIONS = ("i3", "sway")
 MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
 CUSTOM_KEYBINDING = MEDIA_KEYS + ".custom-keybinding"
-# Where the binding in force is written: (environment variable, folder)
+# Where the binding in force is written, the first usable of these:
+# (environment variable, folder). Where neither regolith3 folder can be made
+# (regolith-wm-partials then falls back to the shipped partials), a folder of
+# the user's own in the temporary folder keeps the key as it is otherwise.
 OUTPUTS = (("XDG_RUNTIME_DIR", "regolith3/terminal-alt"),
            ("HOME", ".cache/regolith3/terminal-alt"))
+TEMPORARY_OUTPUT = "regolith3-terminal-alt-{uid}"
 # The include line's expansion splits the command's output on these
 BLANKS = " \t\n"
 
@@ -316,8 +322,13 @@ def private_dir(base, sub):
 
 
 def output_dir():
-    for variable, sub in OUTPUTS:
-        directory = private_dir(os.environ.get(variable, ""), sub)
+    places = [(os.environ.get(variable, ""), sub) for variable, sub in OUTPUTS]
+    try:
+        places.append((tempfile.gettempdir(), TEMPORARY_OUTPUT.format(uid=os.geteuid())))
+    except OSError:  # no usable temporary folder
+        pass
+    for base, sub in places:
+        directory = private_dir(base, sub)
         if directory is not None and not any(c in BLANKS for c in directory):
             return directory
     return None

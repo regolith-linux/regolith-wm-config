@@ -9,7 +9,8 @@
 #   doesn't own the keys: not where the media-keys schema has a terminal key
 #   (whatever its value), not while a custom shortcut is on the same keys
 #   (however the accelerator is spelled), and not for "none"; i3 gets Alt as
-#   Mod1.
+#   Mod1; where neither regolith3 folder can be made, the binding goes to a
+#   folder of the user's own in the temporary folder.
 # Run from the top of the source tree (debian/rules runs it at build time).
 set -eu
 
@@ -175,5 +176,24 @@ expect "modifier order doesn't matter" unbound custom sway 'Alt+Ctrl+t'
 settings '<Control><Alt>y'
 expect "a custom shortcut on other keys leaves Ctrl+Alt+t bound" \
     "bindsym Ctrl+Alt+t $cmd" custom sway 'Ctrl+Alt+t'
+
+# Where neither regolith3 folder can be made, regolith-wm-partials falls back
+# to the shipped partials; the key must stay bound there too, from a folder
+# of the user's own in the temporary folder.
+blocked=$work/blocked
+mkdir -m 0700 "$blocked" "$blocked/run" "$blocked/home" "$blocked/tmp"
+mkdir "$blocked/home/.cache"
+touch "$blocked/run/regolith3" "$blocked/home/.cache/regolith3"
+out=$(env -i PATH=/usr/bin:/bin HOME="$blocked/home" XDG_RUNTIME_DIR="$blocked/run" \
+    TMPDIR="$blocked/tmp" XDG_DATA_DIRS="$work/no-data" XDG_CONFIG_HOME="$work/config" \
+    GSETTINGS_SCHEMA_DIR="$work/schemas-none" GSETTINGS_BACKEND=keyfile \
+    python3 -s "$HELPER" binding sway 'Ctrl+Alt+t' 2>"$work/stderr") || out="helper failed: $(cat "$work/stderr")"
+temporary=$blocked/tmp/regolith3-terminal-alt-$(id -u)
+if [ "$out" = "$temporary/sway" ] && grep -qxF "bindsym Ctrl+Alt+t $cmd" "$out" \
+        && [ "$(stat -c %a "$temporary")" = 700 ]; then
+    pass "without the regolith3 folders the binding goes to the temporary folder, owner-only"
+else
+    fail "without the regolith3 folders: printed '$out'"
+fi
 
 exit $status
