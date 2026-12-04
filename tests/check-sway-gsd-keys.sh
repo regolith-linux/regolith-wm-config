@@ -1,13 +1,14 @@
 #!/bin/bash
 # Run regolith-sway-gsd-keys against stand-ins for gnome-settings-daemon's
 # rfkill plugin, UPower and the notification server on a private D-Bus, and
-# check the property changes and notifications. (Ejecting needs a real
-# drive, so it isn't run here.) Run from the top of the source tree
-# (debian/rules runs it at build time).
+# check the property changes and notifications; then the same keys with the
+# desktop's on-screen display and with avizo. (Ejecting needs a real drive,
+# so it isn't run here.) Run from the top of the source tree (debian/rules
+# runs it at build time).
 set -eu
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS-}" ] || [ "${CHECK_GSD_KEYS_BUS-}" != 1 ]; then
-    exec env CHECK_GSD_KEYS_BUS=1 dbus-run-session -- bash "$0" "$@"
+    exec env -u WAYLAND_DISPLAY CHECK_GSD_KEYS_BUS=1 dbus-run-session -- bash "$0" "$@"
 fi
 # UPower is on the system bus: put it on the private bus as well
 export DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
@@ -154,5 +155,83 @@ expect 'battery key, no battery: nothing'
 
 run frobnicate
 expect 'unknown action: usage' 'exit status 2'
+
+# The on-screen display (scripts/regolith_osd.py). First a stand-in for the
+# desktop's OSD, GNOME Shell's ShowOSD as gnome-flashback has it.
+cat > "$WORK/shell.py" <<'PY'
+import sys
+from gi.repository import Gio, GLib
+log_file, fail_file = sys.argv[1:]
+NODE = Gio.DBusNodeInfo.new_for_xml("""<node>
+<interface name="org.gnome.Shell">
+  <method name="ShowOSD"><arg type="a{sv}" direction="in"/></method>
+</interface>
+</node>""")
+
+def call(conn, sender, path, iface, method, params, invocation):
+    p = params.unpack()[0]
+    with open(log_file, "a") as f:
+        f.write(f"osd [{p.get('icon')}] [{p.get('label')}] level={p.get('level')}\n")
+    try:
+        open(fail_file).close()
+        invocation.return_dbus_error("org.gnome.Shell.Error", "no OSD")
+    except OSError:
+        invocation.return_value(None)
+
+def bus_acquired(conn, name):
+    register = getattr(conn, "register_object_with_closures2", conn.register_object)
+    register("/org/gnome/Shell", NODE.interfaces[0], call, None, None)
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.Shell", 0, bus_acquired, None, None)
+GLib.MainLoop().run()
+PY
+python3 "$WORK/shell.py" "$WORK/log" "$WORK/shell-fails" &
+shell=$!
+trap 'kill $services $shell 2>/dev/null; rm -rf "$WORK"' EXIT
+gdbus wait --session --timeout 10 org.gnome.Shell
+
+set_state "{$RFKILL}"
+run rfkill
+expect 'desktop OSD: airplane mode on, no notification' 'set AirplaneMode=true' \
+    'osd [airplane-mode-symbolic] [Airplane Mode Enabled] level=None'
+set_state '{"Type": 2, "Percentage": 50.0, "IconName": "battery-good-symbolic"}'
+run battery
+expect 'desktop OSD: battery level' 'osd [battery-good-symbolic] [None] level=0.5'
+touch "$WORK/shell-fails"
+run battery
+expect 'desktop OSD fails: notification instead' \
+    'osd [battery-good-symbolic] [None] level=0.5' \
+    'notify [battery-good-symbolic] [Battery] [50%] value=50 transient=True'
+kill $shell
+wait $shell 2>/dev/null || true
+
+# Then avizo in a Wayland session: an avizo-client that logs its arguments.
+# There is no icon theme here, so the OSD shows no picture.
+mkdir -p "$WORK/bin" "$WORK/data"
+cat > "$WORK/bin/avizo-client" <<SH
+#!/bin/sh
+printf 'avizo' >> "$WORK/log"
+for arg; do printf ' [%s]' "\$arg" >> "$WORK/log"; done
+echo >> "$WORK/log"
+[ ! -e "$WORK/avizo-fails" ]
+SH
+chmod +x "$WORK/bin/avizo-client"
+export WAYLAND_DISPLAY=wayland-check HOME=$WORK XDG_DATA_HOME=$WORK/data \
+    XDG_DATA_DIRS=$WORK/data PATH=$WORK/bin:$PATH
+set_state "{$RFKILL}"
+run bluetooth
+expect 'avizo: Bluetooth off, text without a bar' 'set BluetoothAirplaneMode=true' \
+    'avizo [--image-opacity=0] [--text=Bluetooth Disabled] [--disable-progress]'
+set_state '{"Type": 2, "Percentage": 50.0, "IconName": "battery-good-symbolic"}'
+run battery
+expect 'avizo: battery level as the bar' 'avizo [--image-opacity=0] [--progress=0.5]'
+touch "$WORK/avizo-fails"
+run battery
+expect 'avizo fails: notification instead' 'avizo [--image-opacity=0] [--progress=0.5]' \
+    'notify [battery-good-symbolic] [Battery] [50%] value=50 transient=True'
+unset WAYLAND_DISPLAY
+run battery
+expect 'neither OSD (X11 without one): notification' \
+    'notify [battery-good-symbolic] [Battery] [50%] value=50 transient=True'
 
 exit $status
