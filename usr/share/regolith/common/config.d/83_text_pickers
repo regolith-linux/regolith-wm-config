@@ -1,0 +1,35 @@
+# Clipboard history and emoji picker, both picked through ilia's text list.
+# They come with regolith-wm-text-pickers, which is not installed by default
+# (sudo apt install regolith-wm-text-pickers); see
+# /usr/share/doc/regolith-wm-text-pickers/text-pickers.md.
+#
+# rwm's clipboard module, switched on by
+# /usr/share/regolith/rwm/conf.d/83_text_pickers.toml, records every copy to
+# the clipboard (text and PNG images, not the primary selection nor copies
+# marked as passwords) in a history shared by the i3 and sway sessions, and
+# keeps the clipboard content when the application that copied it exits.
+# exec_always, so that an i3 restart starts the daemon if it isn't running; a
+# second daemon exits at once.
+exec_always --no-startup-id exec rwm daemon
+
+# The pickers use the look's ilia stylesheet, like the other ilia keys. This
+# partial is read before the session's 20_ilia, so it reads the resource
+# itself; an unset resource leaves ilia's default style (the fallback expands
+# to nothing).
+set_from_resource $wm.text_pickers.ilia_stylesheet ilia.stylesheet ${REGOLITH_NO_ILIA_STYLESHEET}
+
+## Launch // Clipboard History // <><Ctrl> v ##
+set_from_resource $wm.binding.clipboard.history wm.binding.clipboard.history Ctrl+v
+bindsym $mod+$wm.binding.clipboard.history exec --no-startup-id rwm clipboard pick -t $wm.text_pickers.ilia_stylesheet
+
+## Launch // Delete from Clipboard History // <><Ctrl><Shift> v ##
+set_from_resource $wm.binding.clipboard.delete wm.binding.clipboard.delete Ctrl+Shift+v
+bindsym $mod+$wm.binding.clipboard.delete exec --no-startup-id rwm clipboard delete -t $wm.text_pickers.ilia_stylesheet
+
+## Launch // Clear Clipboard History // <><Ctrl><Shift> Delete ##
+set_from_resource $wm.binding.clipboard.clear wm.binding.clipboard.clear Ctrl+Shift+Delete
+bindsym $mod+$wm.binding.clipboard.clear exec --no-startup-id rwm clipboard clear -t $wm.text_pickers.ilia_stylesheet
+
+## Launch // Emoji Picker // <><Ctrl> e ##
+set_from_resource $wm.binding.emoji wm.binding.emoji Ctrl+e
+bindsym $mod+$wm.binding.emoji exec --no-startup-id rwm emoji -t $wm.text_pickers.ilia_stylesheet

@@ -1,0 +1,7 @@
+# Shipped by regolith-wm-text-pickers with
+# /usr/share/regolith/common/config.d/83_text_pickers, which starts the
+# daemon. The history keeps the newest 100 entries; to keep another number,
+# set history_size under [clipboard] in a drop-in of your own in
+# ~/.config/regolith/rwm/conf.d.
+[clipboard]
+enabled = true
