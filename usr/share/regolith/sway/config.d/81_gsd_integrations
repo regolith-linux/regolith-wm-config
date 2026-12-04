@@ -12,5 +12,6 @@ exec [ "$wm.xwayland.mode" = force ] && [ -n "${DISPLAY-}" ] && systemctl --user
 exec_always systemctl --user reload-or-restart regolith-init-kanshi.service
 
 # Set the default input method to none, unless the user chose one with
-# im-config (kept in ~/.xinputrc)
-exec [ -e ~/.xinputrc ] || im-config -n none
+# im-config (kept in ~/.xinputrc). Distributions without im-config, such as
+# Fedora, have no such setting to make.
+exec [ -e ~/.xinputrc ] || ! command -v im-config > /dev/null || im-config -n none
