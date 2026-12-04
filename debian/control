@@ -6,6 +6,7 @@ Build-Depends: debhelper (>= 11),
   dbus-daemon <!nocheck>,
   file <!nocheck>,
   gir1.2-glib-2.0 <!nocheck>,
+  gir1.2-gdkpixbuf-2.0 <!nocheck>,
   jq <!nocheck>,
   libglib2.0-bin <!nocheck>,
   libxml2-utils <!nocheck>,
@@ -429,8 +430,10 @@ Depends: ${misc:Depends},
     libxml2-utils,
     libglib2.0-bin,
     file,
+    gir1.2-gdkpixbuf-2.0,
     jq,
     python3,
+    python3-gi,
     trawlcat,
     regolith-wallpaper-cycle,
     regolith-wm-config (= ${binary:Version}),
@@ -439,7 +442,9 @@ Description: Draw the Regolith wallpaper in sway
  Sets the sway background from the regolith.wallpaper Xresources: an image,
  a colour, or a gradient between two colours, as in the X11 session. A
  folder of pictures is shown in turn, and a GNOME slideshow follows its
- own clock.
+ own clock. A spanned picture runs across all displays, gradients show
+ behind pictures that leave a display uncovered, and the background follows
+ displays as they come, go or move.
 
 Package: regolith-i3-wallpaper-folder
 Architecture: any
