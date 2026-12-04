@@ -406,6 +406,7 @@ Description: Configuration for providing functionality equivalent
 Package: regolith-sway-media-keys
 Architecture: any
 Depends: ${misc:Depends},
+  regolith-wm-quick-toggles (= ${binary:Version}),
   gir1.2-glib-2.0,
   libglib2.0-bin,
   libgtk-3-bin,
@@ -554,10 +555,15 @@ Package: regolith-wm-quick-toggles
 Architecture: any
 Depends: ${misc:Depends},
   regolith-wm-config,
+  gir1.2-glib-2.0,
+  gir1.2-gtk-3.0,
   gsettings-desktop-schemas,
+  libcairo2,
+  librsvg2-2,
   python3,
   python3-gi
 Recommends: gnome-settings-daemon-common,
+  regolith-avizo,
   upower
 Breaks: regolith-powerd (<< 0.8.0)
 Description: Quick toggle keys for i3 and sway

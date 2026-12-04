@@ -53,6 +53,15 @@ for f in usr/share/regolith/common/config.d/65_quick_toggles \
 done
 grep -qxF "scripts/regolith-quick-toggle usr/bin" "$INSTALL" \
   && pass "the helper is installed" || fail "$INSTALL lacks the helper"
+# regolith-quick-toggle and regolith-sway-gsd-keys import it from there
+grep -qxF "scripts/regolith_osd.py usr/lib/regolith" "$INSTALL" \
+  && pass "the on-screen display module is installed in /usr/lib/regolith" \
+  || fail "$INSTALL lacks scripts/regolith_osd.py usr/lib/regolith"
+for f in "$HELPER" "$PWD/scripts/regolith-sway-gsd-keys"; do
+  grep -qxF 'LIBDIR = "/usr/lib/regolith"' "$f" \
+    && pass "$(basename "$f") looks for it in /usr/lib/regolith" \
+    || fail "$f doesn't look for regolith_osd in /usr/lib/regolith"
+done
 [ -x "$HELPER" ] && pass "the helper is executable" || fail "$HELPER is not executable"
 
 # Every command the partials run, as the helper's argument tuple

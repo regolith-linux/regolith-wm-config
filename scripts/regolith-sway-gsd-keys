@@ -14,8 +14,11 @@ rfkill     Turn airplane mode on or off, through gnome-settings-daemon's
            hardware switch holds airplane mode.
 bluetooth  The same for Bluetooth airplane mode.
 
-Where the X11 session shows an on-screen display, a short notification shows
-the same icon and text. 65_media_keybindings binds the keys to this helper.
+Each key shows the icon, text and level of gnome-settings-daemon's on-screen
+display, on the session's on-screen display (regolith_osd: the desktop's
+OSD, or avizo in the sway session). Where there is none, a short
+notification shows the same icon and text. 65_media_keybindings binds the
+keys to this helper.
 """
 
 import os
@@ -37,6 +40,9 @@ UP_DEVICE_KIND_BATTERY, UP_DEVICE_KIND_UPS = 2, 3
 # Some keyboards send one press of the airplane mode key through several
 # drivers; like gnome-settings-daemon, act on the first within a second.
 RFKILL_DEBOUNCE = 1.0
+# Where regolith_osd is installed; the copy next to this script is preferred,
+# as when it runs from the source tree.
+LIBDIR = "/usr/lib/regolith"
 
 
 def log(message):
@@ -44,7 +50,7 @@ def log(message):
 
 
 def notify(icon, summary, body="", value=None):
-    """Show a short, transient notification, the sway stand-in for gsd's OSD."""
+    """Show a short, transient notification, where no OSD shows the press."""
     hints = {"transient": GLib.Variant("b", True)}
     if value is not None:
         hints["value"] = GLib.Variant("i", max(0, min(100, round(value))))
@@ -57,6 +63,24 @@ def notify(icon, summary, body="", value=None):
             None, Gio.DBusCallFlags.NONE, -1, None)
     except GLib.Error as error:
         log(f"cannot show a notification: {error.message}")
+
+
+def osd(icon, label=None, level=None):
+    """Show the press on the session's OSD; False where none showed it."""
+    if LIBDIR not in sys.path:
+        sys.path.append(LIBDIR)
+    try:
+        import regolith_osd
+    except ImportError as error:
+        log(f"cannot show the on-screen display: {error}")
+        return False
+    return regolith_osd.show(icon, label, level)
+
+
+def show(icon, text):
+    """Show an icon with a label on the OSD, or else in a notification."""
+    if not osd(icon, text):
+        notify(icon, text)
 
 
 def proxy(bus_type, name, path, interface):
@@ -74,7 +98,9 @@ def eject():
         if drive.has_media():
             best, has_media = drive, True
             break
-    notify("media-eject-symbolic", "Eject", best.get_name() if best else "")
+    if not osd("media-eject-symbolic"):
+        notify("media-eject-symbolic", "Eject",
+               best.get_name() if best else "")
     if best is None:
         return 0
 
@@ -108,8 +134,9 @@ def battery():
     if prop("Type", 0) not in (UP_DEVICE_KIND_BATTERY, UP_DEVICE_KIND_UPS):
         return 0
     percentage = prop("Percentage", 0.0)
-    notify(prop("IconName", "") or "battery-symbolic", "Battery",
-           f"{percentage:.0f}%", percentage)
+    icon = prop("IconName", "") or "battery-symbolic"
+    if not osd(icon, level=percentage / 100):
+        notify(icon, "Battery", f"{percentage:.0f}%", percentage)
     return 0
 
 
@@ -149,7 +176,7 @@ def rfkill(bluetooth):
     if not prop("HasAirplaneMode"):
         return 0
     if prop("HardwareAirplaneMode"):
-        notify("airplane-mode-symbolic", "Hardware Airplane Mode")
+        show("airplane-mode-symbolic", "Hardware Airplane Mode")
         return 0
     enable = not prop("AirplaneMode")
     try:
@@ -162,13 +189,13 @@ def rfkill(bluetooth):
         return 1
     if bluetooth:
         if enable:
-            notify("bluetooth-disabled-symbolic", "Bluetooth Disabled")
+            show("bluetooth-disabled-symbolic", "Bluetooth Disabled")
         else:
-            notify("bluetooth-active-symbolic", "Bluetooth Enabled")
+            show("bluetooth-active-symbolic", "Bluetooth Enabled")
     elif enable:
-        notify("airplane-mode-symbolic", "Airplane Mode Enabled")
+        show("airplane-mode-symbolic", "Airplane Mode Enabled")
     else:
-        notify("airplane-mode-disabled-symbolic", "Airplane Mode Disabled")
+        show("airplane-mode-disabled-symbolic", "Airplane Mode Disabled")
     return 0
 
 
