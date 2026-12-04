@@ -1,0 +1,64 @@
+// The PAM side of the sway lock screen's conversation, and the records it
+// exchanges with the lock screen.
+//
+// Each attempt to unlock is one PAM transaction, run by conversation_run in
+// a child process of gtklock, connected to the lock screen by a stream
+// socket. The transaction's conversation function sends the lock screen
+// every message of every call, in order, as a record, and for each question
+// waits for the answer before it goes on to the next message: questions
+// that arrive together are posed one after another, and messages that
+// follow a question are shown once it is answered. The last record is the
+// transaction's result.
+//
+// A record is its type (one byte), a number (the PAM message style, or for
+// a result the PAM status; 32 bits) and the length of its text (32 bits),
+// both in host byte order, followed by the text. An answer is its length
+// (32 bits) followed by its text.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <security/pam_appl.h>
+
+enum conversation_record {
+	CONVERSATION_MESSAGE = 'M',  // an info or error message; number: its style
+	CONVERSATION_QUESTION = 'Q', // a question, waiting for an answer; number: its style
+	CONVERSATION_RESULT = 'R',   // the end of the transaction; number: its PAM status
+};
+
+#define CONVERSATION_HEADER_SIZE 9
+// The longest text of a record or an answer
+#define CONVERSATION_MAX_TEXT (64 * 1024)
+
+// The socket to the lock screen, for conversation_pam's appdata_ptr
+struct conversation_channel {
+	int fd;
+};
+
+// Send a record (text may be NULL for none). 0 on success, -1 on failure.
+int conversation_send_record(int fd, char type, int32_t number, const char *text);
+
+// Send an answer. 0 on success, -1 on failure.
+int conversation_send_answer(int fd, const char *answer);
+
+// Read the record at the start of buf, len bytes long. Returns 1 and sets
+// the record's fields (text points into buf, text_len bytes, not
+// terminated) and the number of bytes it takes up when buf starts with a
+// whole record, 0 when it doesn't yet, and -1 when it isn't a record.
+int conversation_parse_record(const unsigned char *buf, size_t len, char *type,
+	int32_t *number, const unsigned char **text, uint32_t *text_len, size_t *size);
+
+// The PAM conversation function, talking to the lock screen through the
+// struct conversation_channel in appdata_ptr. A call with a message of a
+// style other than the four standard ones fails (PAM_CONV_ERR) when it
+// comes to that message, once the messages and questions ahead of it have
+// been sent, and the answers given to them are dropped; so does one whose
+// answers can't be had.
+int conversation_pam(int num_msg, const struct pam_message **msg,
+	struct pam_response **resp, void *appdata_ptr);
+
+// Run one transaction of the PAM service for the user this process runs as:
+// authentication, then, if it succeeds, the account check, which has to
+// succeed as well. Sends the result record and returns the PAM status.
+int conversation_run(const char *service, int fd);
