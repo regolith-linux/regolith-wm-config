@@ -25,5 +25,6 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-wm-partials.sh
 	bash tests/check-sway-polkit-agent.sh
 	bash tests/check-next-workspace.sh
+	bash tests/check-terminal-alt.sh
 	bash tests/check-screen-record.sh
 endif
