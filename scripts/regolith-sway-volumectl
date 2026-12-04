@@ -1,13 +1,28 @@
 #!/bin/sh
 # regolith-sway-volumectl <volumectl arguments>
 #
-# Runs avizo's volumectl with -n, so that the on-screen display names the
-# audio device unless it is a built-in speaker, as gnome-settings-daemon does
-# in the X11 session. A volumectl without that option rejects -n and changes
-# nothing, so then it runs without -n: the keys work and the display shows no
-# name. The arguments are passed on unchanged. 65_media_keybindings binds the
-# volume keys to this helper.
-if volumectl -h 2>/dev/null | grep -q '^ *-n '; then
-	exec volumectl -n "$@"
+# Runs avizo's volumectl as gnome-settings-daemon handles the volume keys in
+# the X11 session. 65_media_keybindings binds the volume keys to this helper.
+#
+# - With -n, so that the on-screen display names the audio device unless it
+#   is a built-in speaker. A volumectl without that option rejects -n and
+#   changes nothing, so then it runs without -n: the keys work and the
+#   display shows no name.
+# - With Settings > Sound > Over-Amplification on (allow-volume-above-100-
+#   percent in org.gnome.desktop.sound), with -b -l 153, so that the keys
+#   raise the volume up to GNOME's maximum, PA_VOLUME_UI_MAX (+11 dB, 153 %
+#   as pactl shows it), and not past it. Off, volumectl stops at 100 %, as
+#   GNOME does. A volumectl without -l (it would raise the volume without
+#   any limit with -b) and a session without gsettings stay at 100 %.
+#
+# The arguments are passed on unchanged, after these options.
+help=$(volumectl -h 2>/dev/null)
+if printf '%s\n' "$help" | grep -q '^ *-l '; then
+	case $(gsettings get org.gnome.desktop.sound allow-volume-above-100-percent 2>/dev/null) in
+		true) set -- -b -l 153 "$@" ;;
+	esac
+fi
+if printf '%s\n' "$help" | grep -q '^ *-n '; then
+	set -- -n "$@"
 fi
 exec volumectl "$@"
