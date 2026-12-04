@@ -34,6 +34,7 @@ check:
 	bash tests/check-sway-gsd-keys.sh
 	bash tests/check-sway-volumectl.sh
 	bash tests/check-wm-partials.sh
+	bash tests/check-sway-polkit-agent.sh
 	bash tests/check-next-workspace.sh
 	bash tests/check-screen-record.sh
 
@@ -323,12 +324,16 @@ install-regolith-wallpaper-cycle:
 install-regolith-sway-polkit:
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/85_polkit "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-sway-polkit-agent "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-sway-polkit-xwayland
 install-regolith-sway-polkit-xwayland:
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/85_polkit_xwayland "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-sway-polkit-agent "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-sway-gtklock
