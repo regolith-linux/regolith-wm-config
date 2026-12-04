@@ -40,7 +40,7 @@ bindsym $mod+$wm.binding.shutdown exec $wm.program.shutdown
 
 ## Session // Lock Screen // <> Escape ##
 set_from_resource $wm.binding.lock wm.binding.lock Escape
-set_from_resource $wm.program.lock_i3 wm.program.lock_i3 dbus-send --type=method_call --dest=org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver.Lock
+set_from_resource $wm.program.lock_i3 wm.program.lock_i3 gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.Lock
 bindsym $mod+$wm.binding.lock exec $wm.program.lock_i3
 
 ## Session // Sleep // <><Shift> s ##
