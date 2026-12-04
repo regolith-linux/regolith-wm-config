@@ -1,1 +1,1 @@
-exec mate-polkit
+exec regolith-sway-polkit-agent
