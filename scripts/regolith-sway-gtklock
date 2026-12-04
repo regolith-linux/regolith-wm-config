@@ -41,38 +41,45 @@
 # style.css, or a style set in its config.ini): that stylesheet alone styles
 # the lock screen, and only the image is passed on.
 #
-# The unlock form holds the PAM conversation the X11 unlock dialog holds
-# (each question of the gtklock PAM service in its own words, its messages,
-# and the account check) with the PAM conversation module: a gtklock module
-# (built from src/gtklock-pam-conversation) shipped with this script, which
-# takes the place of gtklock's own password check. The module is given to
-# gtklock with -m, and as gtklock then ignores the modules= of its config
-# file, the modules listed there are given with it. When the module is
-# missing, the session locks with gtklock's own password check.
+# Regolith's gtklock modules, shipped with this script (built from
+# src/gtklock-modules), give the lock screen what the X11 unlock dialog has:
+#
+#   - the PAM conversation module holds the PAM conversation the X11 unlock
+#     dialog holds (each question of the gtklock PAM service in its own
+#     words, its messages, and the account check), in the place of gtklock's
+#     own password check;
+#   - the keyboard layout indicator shows, with two or more keyboard layouts,
+#     a button with the active layout's short name (en, de, ...) next to the
+#     password field, and a click on it switches to the next layout.
+#
+# The modules are given to gtklock with -m, and as gtklock then ignores the
+# modules= of its config file, the modules listed there are given with them.
+# A module that is missing is left out: the lock screen goes without what it
+# adds (gtklock's own password check, no indicator).
 #
 # gtklock refuses to lock with a module built for another gtklock major
 # version, and before gtklock 4, with -d, it does so after its first process
 # has already returned 0, which would leave the session unlocked. So the
-# module is given only to a gtklock whose --version has the major version
-# the module is built for (as gtklock-config-value reports it), and any
-# other gtklock locks with its own password check straight away.
+# modules are given only to a gtklock whose --version has the major version
+# they are built for (as gtklock-config-value reports it), and any other
+# gtklock locks without them straight away.
 #
 # gtklock 4 also ends with exit status 1 when it refuses a module (with -d,
 # after daemonizing, its first process does so once the session isn't locked
-# within a second). So gtklock runs with the module as this script's child
+# within a second). So gtklock runs with the modules as this script's child
 # (run_gtklock), started right away, with nothing slower than --version
 # asked of gtklock first, which would hold up the lock. Only when it ends
 # with exit status 1 (also how it ends when it can't lock, or with -d on a
-# slow host) is gtklock asked whether it loads the module (probe_module);
-# when it doesn't, the session locks with gtklock's own password check. Any
-# other answer, a probe that takes too long included, is no refusal, and the
-# exit status stays gtklock's.
+# slow host) is gtklock asked whether it loads them (probe_module); the
+# session then locks without those it doesn't load. Any other answer, a
+# probe that takes too long included, is no refusal, and the exit status
+# stays gtklock's.
 #
 # What gtklock reads from its config file (style=, modules=) is asked of
-# gtklock-config-value, shipped next to the module, which reads the file
+# gtklock-config-value, shipped next to the modules, which reads the file
 # with GLib's key file parser just as gtklock does (escapes such as \; in a
 # module path included), as is the directory where gtklock looks up modules
-# named without a path. Without it the module isn't given either, so that
+# named without a path. Without it the modules aren't given either, so that
 # gtklock still loads the modules of its config file itself.
 #
 # Arguments are passed on to gtklock (for example -d, to return once the
@@ -155,13 +162,15 @@ config_value() {
   [[ -x $config_reader ]] && "$config_reader" "$@" "${config_args[@]}" 2> /dev/null
 }
 
-# probe_module <module>: ask the installed gtklock whether it loads the
-# module, and set probe_status to the answer. gtklock loads its modules before
-# it reads --help, so with it gtklock ends right after loading them, with exit
-# status 0 unless it refused one (1). 124 means it took over 30 seconds: no
-# answer, which isn't a refusal.
+# probe_module <module>...: ask the installed gtklock whether it loads the
+# modules, and set probe_status to the answer. gtklock loads its modules
+# before it reads --help, so with it gtklock ends right after loading them,
+# with exit status 0 unless it refused one (1). 124 means it took over 30
+# seconds: no answer, which isn't a refusal.
 probe_module() {
-  NO_AT_BRIDGE=1 timeout 30 gtklock -c /dev/null -m "$1" --help > /dev/null 2>&1
+  local module probe=()
+  for module; do probe+=(-m "$module"); done
+  NO_AT_BRIDGE=1 timeout 30 gtklock -c /dev/null "${probe[@]}" --help > /dev/null 2>&1
   probe_status=$?
 }
 
@@ -193,17 +202,32 @@ run_gtklock() {
   trap - TERM INT HUP QUIT
 }
 
-# loads_conversation_module <module>: whether gtklock, given the module,
-# loads the PAM conversation module ($conversation_real: its canonical path),
-# whatever path names it. As gtklock does, a name without a / that isn't a file here is
-# looked up in gtklock's own module directory ($module_dir, its LIBDIR/gtklock).
-loads_conversation_module() {
-  local module=$1
+# loads_regolith_module <module>: whether gtklock, given the module, loads
+# one of Regolith's modules ($regolith_real: their canonical paths), whatever
+# path names it. As gtklock does, a name without a / that isn't a file here
+# is looked up in gtklock's own module directory ($module_dir, its
+# LIBDIR/gtklock).
+loads_regolith_module() {
+  local module=$1 real
   if [[ $module != */* && ! -f $module ]]; then
     [[ -n $module_dir ]] || return 1
     module=$module_dir/$module
   fi
-  [[ $(realpath -e -- "$module" 2> /dev/null) == "$conversation_real" ]]
+  module=$(realpath -e -- "$module" 2> /dev/null) || return 1
+  for real in "${regolith_real[@]}"; do
+    [[ $module != "$real" ]] || return 0
+  done
+  return 1
+}
+
+# without <reason> <module>...: warn, for each module, that the lock screen
+# goes without what it adds, and why
+without() {
+  local reason=$1 module
+  shift
+  for module; do
+    warn "$reason: ${lost[${module##*/}]}"
+  done
 }
 
 # write_style <css> [<stylesheet>]: write the css, followed by an import of
@@ -317,53 +341,90 @@ if [[ -n $wallpaper ]]; then
   set -- "$@" --background "$wallpaper"
 fi
 
-# The PAM conversation module: the copy next to this script is preferred,
-# as for to_hex
-conversation_module=${BASH_SOURCE[0]%/*}/../lib/regolith/gtklock/pam-conversation-module.so
-[[ -f $conversation_module ]] ||
-  conversation_module=/usr/lib/regolith/gtklock/pam-conversation-module.so
-if [[ -f $conversation_module ]]; then
-  if [[ ! -x $config_reader ]]; then
-    warn "$config_reader is missing: the lock screen uses gtklock's own password check"
-  else
-    modules=() configured=() conversation_real=$(realpath -e -- "$conversation_module")
-    # Pipes rather than process substitutions, which need /dev/fd
-    shopt -s lastpipe
-    module_major='' gtklock_version='' gtklock_major=''
-    "$config_reader" --module-major-version 2> /dev/null | IFS= read -r -d '' module_major
-    # "gtklock v4.0.0"
-    gtklock --version 2> /dev/null | IFS= read -r gtklock_version
-    if [[ $gtklock_version =~ ^gtklock\ v([0-9]+)\. ]]; then
-      gtklock_major=${BASH_REMATCH[1]}
-    fi
-    if [[ -n $module_major && -n $gtklock_major && $gtklock_major != "$module_major" ]]; then
-      warn "$conversation_module is built for gtklock $module_major, not ${gtklock_version#gtklock }:" \
-        "the lock screen uses gtklock's own password check"
-      exec gtklock "$@"
-    fi
-    module_dir=
-    "$config_reader" --module-dir 2> /dev/null | IFS= read -r -d '' module_dir
-    if [[ -z $modules_given ]]; then
-      config_value --list modules | mapfile -d '' -t configured
-    fi
-    # The conversation module, given once, even when the config file names
-    # it too
-    for module in "${configured[@]}"; do
-      [[ -z $module ]] || loads_conversation_module "$module" || modules+=(-m "$module")
+# Regolith's modules that are installed, and what the lock screen goes
+# without when gtklock doesn't load one. The copies next to this script are
+# preferred, as for to_hex.
+declare -A lost=(
+  [pam-conversation-module.so]="the lock screen uses gtklock's own password check"
+  [keyboard-layout-module.so]="the keyboard layout isn't shown"
+)
+regolith_modules=()
+for name in pam-conversation-module.so keyboard-layout-module.so; do
+  module=${BASH_SOURCE[0]%/*}/../lib/regolith/gtklock/$name
+  [[ -f $module ]] || module=/usr/lib/regolith/gtklock/$name
+  [[ ! -f $module ]] || regolith_modules+=("$module")
+done
+if ((${#regolith_modules[@]} == 0)); then
+  exec gtklock "$@"
+fi
+if [[ ! -x $config_reader ]]; then
+  without "$config_reader is missing" "${regolith_modules[@]}"
+  exec gtklock "$@"
+fi
+
+modules=() configured=() given=() regolith_real=()
+for module in "${regolith_modules[@]}"; do
+  given+=(-m "$module")
+  regolith_real+=("$(realpath -e -- "$module")")
+done
+# Pipes rather than process substitutions, which need /dev/fd
+shopt -s lastpipe
+module_major='' gtklock_version='' gtklock_major=''
+"$config_reader" --module-major-version 2> /dev/null | IFS= read -r -d '' module_major
+# "gtklock v4.0.0"
+gtklock --version 2> /dev/null | IFS= read -r gtklock_version
+if [[ $gtklock_version =~ ^gtklock\ v([0-9]+)\. ]]; then
+  gtklock_major=${BASH_REMATCH[1]}
+fi
+if [[ -n $module_major && -n $gtklock_major && $gtklock_major != "$module_major" ]]; then
+  for module in "${regolith_modules[@]}"; do
+    without "$module is built for gtklock $module_major, not ${gtklock_version#gtklock }" "$module"
+  done
+  exec gtklock "$@"
+fi
+module_dir=
+"$config_reader" --module-dir 2> /dev/null | IFS= read -r -d '' module_dir
+if [[ -z $modules_given ]]; then
+  config_value --list modules | mapfile -d '' -t configured
+fi
+# Regolith's modules, given once each, even when the config file names them
+# too
+for module in "${configured[@]}"; do
+  [[ -z $module ]] || loads_regolith_module "$module" || modules+=(-m "$module")
+done
+run_gtklock "${modules[@]}" "${given[@]}" "$@"
+if [[ $gtklock_status == 1 ]]; then
+  # All the modules in one probe first: as a rule one probe answers, and no
+  # more than one can take 30 seconds
+  probe_status=1
+  ((${#regolith_modules[@]} == 1)) || probe_module "${regolith_modules[@]}"
+  if [[ $probe_status == 124 ]]; then
+    warn "gtklock ended with exit status 1, and whether it can load" \
+      "${regolith_modules[*]} is unknown (probe exit status 124, timed out)"
+  elif [[ $probe_status != 0 ]]; then
+    # Then each one: the lock screen goes without those gtklock refuses
+    loaded=() refused=
+    for module in "${regolith_modules[@]}"; do
+      probe_module "$module"
+      case $probe_status in
+        0) loaded+=(-m "$module") ;;
+        124)
+          warn "gtklock ended with exit status 1, and whether it can load" \
+            "$module is unknown (probe exit status 124, timed out)"
+          loaded+=(-m "$module")
+          ;;
+        *)
+          without "gtklock can't load $module (probe exit status $probe_status)" "$module"
+          refused=1
+          ;;
+      esac
     done
-    run_gtklock "${modules[@]}" -m "$conversation_module" "$@"
-    if [[ $gtklock_status == 1 ]]; then
-      probe_module "$conversation_module"
-      if [[ $probe_status == 124 ]]; then
-        warn "gtklock ended with exit status 1, and whether it can load" \
-          "$conversation_module is unknown (probe exit status 124, timed out)"
-      elif [[ $probe_status != 0 ]]; then
-        warn "gtklock can't load $conversation_module (probe exit status $probe_status):" \
-          "the lock screen uses gtklock's own password check"
-        exec gtklock "$@"
-      fi
+    if [[ -n $refused ]]; then
+      # Without any of them, gtklock loads the modules of its config file
+      # itself
+      ((${#loaded[@]})) || exec gtklock "$@"
+      exec gtklock "${modules[@]}" "${loaded[@]}" "$@"
     fi
-    exit "$gtklock_status"
   fi
 fi
-exec gtklock "$@"
+exit "$gtklock_status"

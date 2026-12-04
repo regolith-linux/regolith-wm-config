@@ -4,7 +4,11 @@ Priority: optional
 Maintainer: Ken Gilmer <kgilmer@gmail.com>
 Build-Depends: debhelper (>= 11),
   libgtk-3-dev,
+  libjson-glib-dev,
   libpam0g-dev,
+  libwayland-dev,
+  libxkbcommon-dev,
+  libxkbregistry-dev,
   meson,
   ninja-build,
   pkg-config,
@@ -12,6 +16,7 @@ Build-Depends: debhelper (>= 11),
   file <!nocheck>,
   gir1.2-glib-2.0 <!nocheck>,
   jq <!nocheck>,
+  xkb-data <!nocheck>,
   libglib2.0-bin <!nocheck>,
   libxml2-utils <!nocheck>,
   python3 <!nocheck>,
@@ -470,7 +475,9 @@ Depends: ${misc:Depends},
 Description: Configuration for using gtklock as the default locker
  Locks the sway session with gtklock, in the look's colours, with the PAM
  conversation of the X11 unlock dialog: each question of the sign-in stack
- in its own words, its messages, and the account check.
+ in its own words, its messages, and the account check. With two or more
+ keyboard layouts, the unlock form shows the active one, as the X11 unlock
+ dialog does, and a click on it switches to the next.
 
 Package: regolith-sway-audio-idle-inhibit
 Architecture: all
