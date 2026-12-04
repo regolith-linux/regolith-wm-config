@@ -2,14 +2,19 @@
 # must outlive XWayland's clients, so XWayland starts with sway ("force").
 # Set wm.xwayland.mode to "enable" (XWayland on demand, without these
 # settings) or "disable" (no XWayland) to opt out; log in again to apply.
+# A standalone session (REGOLITH_SESSION_MODE=standalone, see
+# regolith-sway-publish-display-env) runs outside the user's service
+# manager and leaves it alone.
 set_from_resource $wm.xwayland.mode wm.xwayland.mode force
 xwayland $wm.xwayland.mode
-exec [ "$wm.xwayland.mode" = force ] && [ -n "${DISPLAY-}" ] && systemctl --user import-environment DISPLAY && systemctl --user start gnome-session-x11-services-ready.target
+exec [ "${REGOLITH_SESSION_MODE-}" != standalone ] && [ "$wm.xwayland.mode" = force ] && [ -n "${DISPLAY-}" ] && systemctl --user import-environment DISPLAY && systemctl --user start gnome-session-x11-services-ready.target
 
 # A reload resets the outputs to the sway configuration, so have kanshi
 # re-apply its profile. Reload it rather than restart it: quick successive
-# reloads would otherwise hit its start limit.
-exec_always systemctl --user reload-or-restart regolith-init-kanshi.service
+# reloads would otherwise hit its start limit. A standalone session runs its
+# own kanshi instead of the service manager's; signal that one.
+exec_always [ "${REGOLITH_SESSION_MODE-}" = standalone ] || systemctl --user reload-or-restart regolith-init-kanshi.service
+exec_always [ "${REGOLITH_SESSION_MODE-}" != standalone ] || regolith-sway-kanshi-reload
 
 # Set the default input method to none, unless the user chose one with
 # im-config (kept in ~/.xinputrc)

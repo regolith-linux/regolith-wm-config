@@ -396,6 +396,7 @@ Description: Configuration for screensharing
 Package: regolith-sway-gsd
 Architecture: any
 Depends: ${misc:Depends},
+  procps,
   regolith-inputd (>=0.3.0),
   regolith-powerd (>=0.3.0),
   regolith-displayd (>=0.3.0),
