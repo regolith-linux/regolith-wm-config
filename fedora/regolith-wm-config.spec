@@ -19,7 +19,7 @@ BuildRequires:  python3-devel
 BuildRequires:  python3-gobject
 
 Requires:       python3
-Requires:       xdg-utils
+Requires:       (xdg-utils and dbus-tools)
 Recommends:     regolith-wm-base-launchers
 Recommends:     regolith-wm-ftue
 Recommends:     regolith-wm-navigation
@@ -105,6 +105,7 @@ Requires:       regolith-wm-config
 Requires:       slop
 Requires:       xclip
 Requires:       xdotool
+Requires:       dbus-tools
 
 %description -n regolith-i3-session
 Regolith Desktop i3 session keybindings
@@ -222,6 +223,7 @@ windows with this utility.
 %package -n regolith-i3-dbus-activation
 Summary:        Regolith dbus activation
 Requires:       regolith-wm-config
+Requires:       dbus-tools
 
 %description -n regolith-i3-dbus-activation
 Regolith dbus activation
@@ -378,6 +380,7 @@ Keybindings for workspace navigation.
 %package -n regolith-sway-dbus-activation
 Summary:        Regolith dbus activation
 Requires:       regolith-wm-config
+Requires:       dbus-tools
 
 %description -n regolith-sway-dbus-activation
 Regolith dbus activation
@@ -578,140 +581,256 @@ make -f fedora/Makefile check
 %make_install -f fedora/Makefile PREFIX=%{_prefix} LIBDIR=%{_libdir} SYSCONFDIR=%{_sysconfdir}
 
 %files
+%dir /usr/lib/regolith
 /usr/bin/regolith-look-selector
 /usr/bin/regolith-wm-partials
 /usr/lib/regolith/regolith-wm-colour.sh
 
 %files -n regolith-i3-root-config
+%dir /etc/regolith
 %config(noreplace) /etc/regolith/i3
 
 %files -n regolith-sway-root-config
+%dir /etc/regolith
 %config(noreplace) /etc/regolith/sway
 
 %files -n regolith-i3-default-style
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/default-border
 /usr/share/regolith/i3/default-floating-border
 /usr/share/regolith/i3/config.d/40_default-style
 
 %files -n regolith-sway-default-style
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/40_default-style
 
 %files -n regolith-i3-session
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/bin/regolith-i3-screenshot
 /usr/share/regolith/i3/config.d/30_keyboard_layout
 /usr/share/regolith/i3/config.d/55_session_keybindings
 /usr/share/regolith/i3/config.d/80_screenshot
 
 %files -n regolith-sway-session
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/55_session_keybindings
 
 %files -n regolith-wm-resize
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/50_resize-mode
 
 %files -n regolith-wm-screen-recording
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-screen-record
 /usr/share/regolith/i3/config.d/80_screen_recording
 /usr/share/regolith/sway/config.d/80_screen_recording
 
 %files -n regolith-wm-user-programs
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/90_user-programs
 
 %files -n regolith-wm-ftue
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/84_ftue
 
 %files -n regolith-i3-compositor
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/bin/regolith-compositor-stop-replaced
 /usr/share/regolith/i3/config.d/80_compositor
 
 %files -n regolith-i3-unclutter
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/86_unclutter
 
 %files -n regolith-i3-touchpad-gestures
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/bin/regolith-i3-touchpad-gestures
 /usr/share/regolith/i3/config.d/61_touchpad_gestures
 
 %files -n regolith-i3-workspace-memory
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/bin/regolith-i3-workspace-memory
 /usr/share/regolith/i3/config.d/40_workspace-memory
 
 %files -n regolith-i3-rofi
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/20_rofi
 
 %files -n regolith-i3-ilia
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/20_ilia
 
 %files -n regolith-i3-dbus-activation
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/10_dbus-activation
 
 %files -n regolith-sway-ilia
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/20_ilia
 
 %files -n regolith-i3-rofication
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/82_rofication
 
 %files -n regolith-wm-rofication-ilia
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/82_rofication-ilia
 
 %files -n regolith-i3-control-center-regolith
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/60_config_keybindings
 
 %files -n regolith-sway-control-center-regolith
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/60_config_keybindings
 
 %files -n regolith-sway-control-center-gnome
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/60_gnome_config_keybindings
 
 %files -n regolith-i3-control-center-gnome
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/60_gnome_config_keybindings
 
 %files -n regolith-i3-next-workspace
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/40_next-workspace
 
 %files -n regolith-sway-next-workspace
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/40_childe
 
 %files -n regolith-wm-swap-focus
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/40_i3-swap-focus
 
 %files -n regolith-i3-i3xrocks
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/70_bar
 
 %files -n regolith-wm-networkmanager
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/88_network-manager
 
 %files -n regolith-wm-base-launchers
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/15_base_launchers
 
 %files -n regolith-wm-workspace-config
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/40_workspace-config
 
 %files -n regolith-wm-navigation
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/30_navigation
 
 %files -n regolith-sway-dbus-activation
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-publish-display-env
 /usr/share/regolith/sway/config.d/10_dbus-activation
 
 %files -n regolith-sway-screensharing
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/25_xdg_desktop_portal
 
 %files -n regolith-sway-gsd
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/81_gsd_integrations
 
 %files -n regolith-sway-media-keys
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-gsd-keys
 /usr/bin/regolith-sway-volumectl
 /usr/share/regolith/sway/config.d/65_media_keybindings
 
 %files -n regolith-sway-i3status-rs
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/tray-output
 /usr/share/regolith/sway/config.d/70_bar_i3status-rs
 
 %files -n regolith-sway-background
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-set-swaybg
 /usr/share/regolith/sway/config.d/80_swaybg
 
 %files -n regolith-i3-wallpaper-folder
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/bin/regolith-i3-wallpaper-folder
 /usr/share/regolith/i3/config.d/80_wallpaper_folder
 
@@ -719,14 +838,23 @@ make -f fedora/Makefile check
 /usr/bin/regolith-wallpaper-cycle
 
 %files -n regolith-sway-polkit
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-polkit-agent
 /usr/share/regolith/sway/config.d/85_polkit
 
 %files -n regolith-sway-polkit-xwayland
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-polkit-agent
 /usr/share/regolith/sway/config.d/85_polkit_xwayland
 
 %files -n regolith-sway-gtklock
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-gtklock
 /usr/share/regolith/sway/config.d/42_gtklock
 
@@ -735,29 +863,52 @@ make -f fedora/Makefile check
 %files -n regolith-unclutter-xfixes
 
 %files -n regolith-sway-unclutter
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/86_unclutter
 
 %files -n regolith-i3-gaps
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
 /usr/share/regolith/i3/config.d/35_gaps
 
 %files -n regolith-sway-gaps
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/35_gaps
 
 %files -n regolith-sway-clamshell
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-clamshell
 /usr/share/regolith/sway/config.d/96_clamshell
 
 %files -n regolith-sway-kbd-layout
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/30_keyboard_layout
 
 %files -n regolith-sway-grimshot
+%dir /usr/share/regolith
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/80_grimshot
 
 %files -n regolith-wm-quick-toggles
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-quick-toggle
 /usr/share/regolith/common/config.d/65_quick_toggles
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Thu Dec 03 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Sat Dec 05 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
