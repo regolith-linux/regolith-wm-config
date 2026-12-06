@@ -62,7 +62,7 @@ cat > "$WORK/bin/busctl" <<'STUB'
 #!/bin/sh
 if [ -f "$STUB_LOGIND" ]; then sed -n "s/^$5 //p" "$STUB_LOGIND"; fi
 STUB
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/on_ac_power"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/systemd-ac-power"
 # shellcheck disable=SC2016 # expanded by the stand-in, not here
 printf '#!/bin/sh\necho "[systemctl $*]" >> "$STUB_LOG"\n' > "$WORK/bin/systemctl"
 chmod +x "$WORK/bin/"*
