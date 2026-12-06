@@ -360,10 +360,16 @@ Description: nm-applet integration with wm
 Package: regolith-wm-base-launchers
 Architecture: any
 Depends: ${misc:Depends},
+  gir1.2-glib-2.0,
   libgtk-3-bin,
-  regolith-wm-config
+  libx11-6,
+  python3,
+  python3-gi,
+  regolith-wm-config,
+  x11-xkb-utils
 Description: Terminal and Browser launcher config
- Adds keybindings for terminal and browser.
+ Adds keybindings for terminal and browser, and Ctrl+Alt+T for the terminal
+ where the desktop has no shortcut of its own on these keys.
 
 Package: regolith-wm-workspace-config
 Architecture: any
@@ -467,7 +473,7 @@ Description: Rotate the Regolith wallpaper through a folder or a slideshow
 Package: regolith-sway-polkit
 Architecture: any
 Depends: ${misc:Depends},
-    mate-polkit-bin,
+    mate-polkit,
     regolith-wm-config
 Conflicts: regolith-sway-polkit-xwayland
 Description: Configuration for providing media key functionality
@@ -475,7 +481,7 @@ Description: Configuration for providing media key functionality
 Package: regolith-sway-polkit-xwayland
 Architecture: any
 Depends: ${misc:Depends},
-    mate-polkit-bin,
+    mate-polkit,
     regolith-wm-config
 Conflicts: regolith-sway-polkit
 Description: Configuration for providing media key functionality
@@ -533,8 +539,7 @@ Description: Configurations to increase or decrease gaps in sway
 Package: regolith-sway-clamshell
 Architecture: any
 Depends: ${misc:Depends},
-  regolith-wm-config,
-  powermgmt-base
+  regolith-wm-config
 Description: Configurations to control lid close behaviour
 
 Package: regolith-sway-kbd-layout
