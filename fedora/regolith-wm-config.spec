@@ -356,12 +356,18 @@ Launches nm-applet at wm start.
 
 %package -n regolith-wm-base-launchers
 Summary:        Terminal and Browser launcher config
+Requires:       glib2
 Requires:       gtk3
+Requires:       libX11
+Requires:       python3
+Requires:       python3-gobject
 Requires:       regolith-wm-config
+Requires:       xkbcomp
 Requires:       xdg-terminal-exec
 
 %description -n regolith-wm-base-launchers
-Adds keybindings for terminal and browser.
+Adds keybindings for terminal and browser, and Ctrl+Alt+T for the terminal
+where the desktop has no shortcut of its own on these keys.
 
 %package -n regolith-wm-workspace-config
 Summary:        Configuration for windows and workspaces
@@ -772,7 +778,14 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/common
 %dir /usr/share/regolith/common/config.d
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
+%dir /usr/share/regolith/sway
+%dir /usr/share/regolith/sway/config.d
+/usr/bin/regolith-terminal-alt
 /usr/share/regolith/common/config.d/15_base_launchers
+/usr/share/regolith/i3/config.d/15_base_launchers
+/usr/share/regolith/sway/config.d/15_base_launchers
 
 %files -n regolith-wm-workspace-config
 %dir /usr/share/regolith
