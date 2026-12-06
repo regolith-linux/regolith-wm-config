@@ -1,0 +1,10 @@
+###############################################################################
+# Launcher dialogs: the alternate terminal key of the common partial
+###############################################################################
+# Bound at every load unless the desktop owns its keys; the follower has sway
+# reload when a custom shortcut in the desktop's settings takes the keys or
+# gives them back. The include is quoted: sway before 1.11 takes exactly one
+# argument after include, and it removes the quotes and replaces the variable
+# before it expands the line.
+include "$(/usr/bin/regolith-terminal-alt binding sway '$wm.binding.terminal_alt')"
+exec_always --no-startup-id /usr/bin/regolith-terminal-alt follow sway
