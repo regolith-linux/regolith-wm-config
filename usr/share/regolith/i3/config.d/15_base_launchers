@@ -1,0 +1,8 @@
+###############################################################################
+# Launcher dialogs: the alternate terminal key of the common partial
+###############################################################################
+# Bound at every load unless the desktop owns its keys; the follower has i3
+# reload when a custom shortcut in the desktop's settings takes the keys or
+# gives them back.
+include $(/usr/bin/regolith-terminal-alt binding i3 '$wm.binding.terminal_alt')
+exec_always --no-startup-id /usr/bin/regolith-terminal-alt follow i3

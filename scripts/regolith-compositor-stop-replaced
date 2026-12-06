@@ -9,29 +9,33 @@
 # could not start next to it ("Another composite manager is already
 # running"); after switching to regolith-compositor-none nothing stopped it.
 #
-# The installed provider is remembered for the session. When it differs from
-# the last one seen, the old provider's compositor is stopped. A compositor
-# that Regolith didn't start, such as one the user runs alongside
-# regolith-compositor-none, is left alone.
+# The installed provider is remembered for the session by the compositor its
+# init runs: the first of picom, compton and xcompmgr that the init names
+# outside comments, or none (regolith-compositor-none). Reading the init
+# rather than asking the package manager which package owns it works on
+# every distribution, Fedora included, which has no dpkg-query. When it
+# differs from the last one seen, the old provider's compositor is stopped.
+# A compositor that Regolith didn't start, such as one the user runs
+# alongside regolith-compositor-none, is left alone.
 
 INIT=/usr/share/regolith-compositor/init
-[ -n "${XDG_RUNTIME_DIR-}" ] || exit 0
-STATE=$XDG_RUNTIME_DIR/regolith-compositor-provider
+[ -n "${XDG_RUNTIME_DIR-}" ] && [ -r "$INIT" ] || exit 0
+# Not regolith-compositor-provider: that held package names, and a session
+# that upgrades this script must not read one as a change of compositor.
+STATE=$XDG_RUNTIME_DIR/regolith-compositor-seen
 
-provider=$(dpkg-query -S "$INIT" 2> /dev/null | cut -d: -f1)
-[ -n "$provider" ] || exit 0
+provider=$(grep -v '^[[:space:]]*#' "$INIT" | grep -o -w -E 'picom|compton|xcompmgr' | head -n 1)
+provider=${provider:-none}
 previous=$(cat "$STATE" 2> /dev/null)
 printf '%s\n' "$provider" > "$STATE"
 [ -n "$previous" ] && [ "$previous" != "$provider" ] || exit 0
 
 case $previous in
-  regolith-compositor-picom-glx)
-    systemctl --user stop regolith-compositor-picom.service 2> /dev/null
-    compositor=picom ;;
-  regolith-compositor-compton-glx) compositor=compton ;;
-  regolith-compositor-xcompmgr) compositor=xcompmgr ;;
+  picom) systemctl --user stop regolith-compositor-picom.service 2> /dev/null ;;
+  compton | xcompmgr) ;;
   *) exit 0 ;;
 esac
+compositor=$previous
 
 uid=$(id -u)
 pkill -x -U "$uid" "$compositor" || exit 0

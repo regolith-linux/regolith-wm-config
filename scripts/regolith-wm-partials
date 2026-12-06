@@ -59,10 +59,11 @@ USER_ROOT = b".config/regolith3"
 OUTPUTS = ((b"XDG_RUNTIME_DIR", b"regolith3/wm-partials"),
            (b"HOME", b".cache/regolith3/wm-partials"))
 
-# Remnants of ucf, dpkg, patch and editors: never loaded, never replace anything.
+# Remnants of ucf, dpkg, rpm, patch and editors: never loaded, never replace anything.
 IGNORED_SUFFIXES = (
     b".ucf-dist", b".ucf-new", b".ucf-old",
     b".dpkg-tmp", b".dpkg-dist", b".dpkg-new", b".dpkg-old",
+    b".rpmnew", b".rpmsave", b".rpmorig",
     b".tmp", b".rej", b".orig", b".bak",
     b".swo", b".swp", b"~",
 )

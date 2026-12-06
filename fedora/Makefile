@@ -35,7 +35,10 @@ check:
 	bash tests/check-sway-volumectl.sh
 	bash tests/check-wm-partials.sh
 	bash tests/check-sway-polkit-agent.sh
+	bash tests/check-compositor-stop-replaced.sh
+	bash tests/check-sway-clamshell-power.sh
 	bash tests/check-next-workspace.sh
+	bash tests/check-terminal-alt.sh
 	bash tests/check-screen-record.sh
 
 .PHONY: install-regolith-wm-config
@@ -246,6 +249,12 @@ install-regolith-wm-networkmanager:
 install-regolith-wm-base-launchers:
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/common/config.d"
 	$(CP) usr/share/regolith/common/config.d/15_base_launchers "$(DESTDIR)/usr/share/regolith/common/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/i3/config.d"
+	$(CP) usr/share/regolith/i3/config.d/15_base_launchers "$(DESTDIR)/usr/share/regolith/i3/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
+	$(CP) usr/share/regolith/sway/config.d/15_base_launchers "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-terminal-alt "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-wm-workspace-config
