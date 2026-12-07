@@ -348,7 +348,7 @@ Status bar indicator integration.
 %package -n regolith-wm-networkmanager
 Summary:        nm-applet integration with wm
 Requires:       regolith-wm-config
-Requires:       mate-polkit
+Requires:       (mate-polkit or PolicyKit-authentication-agent)
 Requires:       network-manager-applet
 
 %description -n regolith-wm-networkmanager
@@ -923,5 +923,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Sat Dec 05 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Mon Dec 07 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
