@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <pwd.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -111,7 +112,7 @@ static void free_responses(struct pam_response *responses, int count) {
 
 int conversation_pam(int num_msg, const struct pam_message **msg,
 		struct pam_response **resp, void *appdata_ptr) {
-	const struct conversation_channel *channel = appdata_ptr;
+	struct conversation_channel *channel = appdata_ptr;
 	*resp = NULL;
 	if(num_msg <= 0 || num_msg > PAM_MAX_NUM_MSG) return PAM_CONV_ERR;
 
@@ -139,6 +140,7 @@ int conversation_pam(int num_msg, const struct pam_message **msg,
 		if(conversation_send_record(channel->fd,
 				question ? CONVERSATION_QUESTION : CONVERSATION_MESSAGE, style, text) != 0)
 			goto failed;
+		if(style == PAM_ERROR_MSG) ++channel->errors;
 		if(question && (responses[i].resp = receive_answer(channel->fd)) == NULL)
 			goto failed;
 	}
@@ -150,21 +152,50 @@ failed:
 	return PAM_CONV_ERR;
 }
 
+int conversation_account_refuses(int status, int explained) {
+	switch(status) {
+		case PAM_SUCCESS:
+			return 0;
+		case PAM_ACCT_EXPIRED:     // pam_unix: the account's expiry date has passed
+		case PAM_AUTHTOK_EXPIRED:  // pam_unix: the password expired, and its inactivity period too
+		case PAM_NEW_AUTHTOK_REQD: // pam_unix: a new password is required
+		case PAM_PERM_DENIED:      // pam_access, pam_time: not allowed from here or now
+			return 1;
+		default:
+			// Debian's common-account turns pam_unix's refusals into
+			// pam_deny's PAM_AUTH_ERR, after pam_unix has said why
+			return explained;
+	}
+}
+
 int conversation_run(const char *service, int fd) {
 	int status = PAM_USER_UNKNOWN;
 	struct passwd *pwd = getpwuid(getuid());
 	if(pwd != NULL) {
-		struct conversation_channel channel = { .fd = fd };
+		struct conversation_channel channel = { .fd = fd, .errors = 0 };
 		struct pam_conv conv = { conversation_pam, &channel };
 		pam_handle_t *handle = NULL;
 		status = pam_start(service, pwd->pw_name, &conv, &handle);
 		if(status == PAM_SUCCESS) {
 			status = pam_authenticate(handle, 0);
-			// The account check, once the user is authenticated: the
-			// session opens only if it succeeds too. A demand to change
-			// the password (PAM_NEW_AUTHTOK_REQD) is a refusal like any
-			// other, as the lock screen changes no passwords.
-			if(status == PAM_SUCCESS) status = pam_acct_mgmt(handle, 0);
+			// The account check, once the user is authenticated (see
+			// conversation_account_refuses): an account policy's refusal
+			// keeps the session locked, and a demand to change the
+			// password is one, as the lock screen changes no passwords.
+			// Any other failure opens the session, as gtklock's own check
+			// (which asks no account check) would, with a warning.
+			if(status == PAM_SUCCESS) {
+				int errors = channel.errors;
+				int account = pam_acct_mgmt(handle, 0);
+				if(conversation_account_refuses(account, channel.errors != errors)) {
+					status = account;
+				} else if(account != PAM_SUCCESS) {
+					fprintf(stderr, "pam-conversation: the account check of the %s PAM service failed"
+						" (%s) without a reason, as a service without account rules does where"
+						" the \"other\" service is pam_deny: unlocking, as gtklock does\n",
+						service, pam_strerror(handle, account));
+				}
+			}
 			if(status == PAM_SUCCESS) pam_setcred(handle, PAM_REFRESH_CRED);
 			pam_end(handle, status);
 		} else if(handle != NULL) {

@@ -249,11 +249,76 @@ write_style() {
   printf '%s\n' "$file"
 }
 
+# The clock and the date follow Settings > Date & Time, as the X11 lock
+# screen's clock does (GNOME's wall clock, which gnome-flashback shows there):
+# the clock-format (24h or 12h), clock-show-seconds, clock-show-date and
+# clock-show-weekday keys of org.gnome.desktop.interface give gtklock's time
+# and date formats (-t and -D), read at each lock. A time-format or
+# date-format set in the config.ini gtklock reads is left to gtklock, and so
+# are both when gsettings can't read the keys. They go before the arguments,
+# so that a -t or -D given there wins.
+#
+# clock_formats: set clock_time and clock_date to gtklock's time and date
+# formats for the clock settings in org.gnome.desktop.interface, as
+# gnome-desktop's wall clock formats them. Fails when gsettings can't read
+# them.
+clock_formats() {
+  local key value format='' seconds='' date='' weekday=''
+  while read -r _ key value; do
+    case $key in
+      clock-format) format=$value ;;
+      clock-show-seconds) seconds=$value ;;
+      clock-show-date) date=$value ;;
+      clock-show-weekday) weekday=$value ;;
+    esac
+  done < <(gsettings list-recursively org.gnome.desktop.interface 2> /dev/null)
+  [[ -n $format && -n $seconds && -n $date && -n $weekday ]] || return 1
+  if [[ $format == "'12h'" ]]; then
+    clock_time='%-l:%M %p'
+    [[ $seconds == true ]] && clock_time='%-l:%M:%S %p'
+  else
+    clock_time='%R'
+    [[ $seconds == true ]] && clock_time='%R:%S'
+  fi
+  clock_date=
+  if [[ $date == true ]]; then
+    clock_date='%b %-e'
+    [[ $weekday == true ]] && clock_date='%a %b %-e'
+  elif [[ $weekday == true ]]; then
+    clock_date='%a'
+  fi
+  return 0
+}
+
+# gtklock_ini: print the config.ini gtklock reads (the user's, or else the
+# first one in the system config folders), or fail when there is none
+gtklock_ini() {
+  local dir dirs
+  IFS=: read -ra dirs <<< "${XDG_CONFIG_DIRS:-/etc/xdg}"
+  for dir in "${XDG_CONFIG_HOME:-$HOME/.config}" "${dirs[@]}"; do
+    if [[ -f $dir/gtklock/config.ini ]]; then
+      printf '%s\n' "$dir/gtklock/config.ini"
+      return
+    fi
+  done
+  return 1
+}
+
 wallpaper=$(resource regolith.lockscreen.wallpaper.file)
 options=$(resource regolith.lockscreen.wallpaper.options)
 primary=$(resource regolith.lockscreen.wallpaper.color.primary)
 secondary=$(resource regolith.lockscreen.wallpaper.color.secondary)
 shading=$(resource regolith.lockscreen.wallpaper.color.shading.type)
+
+if clock_formats; then
+  ini=$(gtklock_ini) || ini=
+  if ! grep -qs '^[[:space:]]*date-format[[:space:]]*=' "$ini"; then
+    set -- -D "$clock_date" "$@"
+  fi
+  if ! grep -qs '^[[:space:]]*time-format[[:space:]]*=' "$ini"; then
+    set -- -t "$clock_time" "$@"
+  fi
+fi
 
 # shellcheck disable=SC2088 # the resource holds a literal ~
 case $wallpaper in

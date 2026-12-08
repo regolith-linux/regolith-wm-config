@@ -7,3 +7,40 @@ Depends: regolith-i3-workspace-memory,
   xserver-xorg-core,
   xserver-xorg-video-dummy
 Restrictions: needs-root, allow-stderr, skippable
+
+# Every package that ships a sway or common partial, except three whose own
+# dependencies are missing from the archive for some releases (childe for
+# regolith-sway-next-workspace, regolith-control-center for
+# regolith-sway-control-center-regolith, network-manager-gnome for
+# regolith-wm-networkmanager), which would make the test skip there. Debian
+# 12 builds no regolith-sway-* package, so the test is skipped there.
+Tests: sway-config
+Depends: regolith-sway-root-config,
+  regolith-sway-background,
+  regolith-sway-clamshell,
+  regolith-sway-dbus-activation,
+  regolith-sway-default-style,
+  regolith-sway-gaps,
+  regolith-sway-grimshot,
+  regolith-sway-gsd,
+  regolith-sway-gtklock,
+  regolith-sway-i3status-rs,
+  regolith-sway-ilia,
+  regolith-sway-kbd-layout,
+  regolith-sway-media-keys,
+  regolith-sway-polkit,
+  regolith-sway-screensharing,
+  regolith-sway-session,
+  regolith-sway-unclutter,
+  regolith-wm-base-launchers,
+  regolith-wm-ftue,
+  regolith-wm-navigation,
+  regolith-wm-quick-toggles,
+  regolith-wm-resize,
+  regolith-wm-rofication-ilia,
+  regolith-wm-screen-recording,
+  regolith-wm-swap-focus,
+  regolith-wm-user-programs,
+  regolith-wm-workspace-config,
+  sway-regolith
+Restrictions: allow-stderr, skip-not-installable

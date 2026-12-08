@@ -40,4 +40,8 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-sway-gsd-keys.sh
 	dh_auto_test $(GTKLOCK_MODULE)
 	bash tests/check-sway-volumectl.sh
+	bash tests/check-wm-partials.sh
+	bash tests/check-sway-polkit-agent.sh
+	bash tests/check-next-workspace.sh
+	bash tests/check-screen-record.sh
 endif
