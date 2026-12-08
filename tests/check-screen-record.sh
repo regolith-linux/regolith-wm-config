@@ -31,6 +31,8 @@ if sys.argv[1:] == ["--help"]:
 if "-encoders" in sys.argv:
     print(open(os.environ["STUB_ENCODERS"]).read())
     sys.exit(0)
+if "-frames:v" in sys.argv:  # the one-frame encoder check: fails for $STUB_BROKEN
+    sys.exit(sys.argv[sys.argv.index("-c:v") + 1] in os.environ.get("STUB_BROKEN", "").split())
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write("[%s %s]\n" % (os.path.basename(sys.argv[0]), " ".join(sys.argv[1:])))
 def stop(*_):
@@ -53,16 +55,17 @@ cat > "$WORK/wf-help-0.5" <<'HELP'
 HELP
 grep -vE -- '--(audio-backend|overwrite)' "$WORK/wf-help-0.5" > "$WORK/wf-help-0.4"
 grep -vE -- '--(audio-codec|no-damage)' "$WORK/wf-help-0.4" > "$WORK/wf-help-0.2"
-# ffmpeg -encoders with libx264 and libopenh264, without libx264 (Fedora's
-# ffmpeg-free), and with neither (excerpts)
+# ffmpeg -encoders with libx264, libopenh264 and VP9, without libx264
+# (Fedora's ffmpeg-free), and with none of them (excerpts)
 cat > "$WORK/encoders-x264" <<'LIST'
  V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
  V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 RGB (codec h264)
  V....D libopenh264          OpenH264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
  V....D h264_vaapi           H.264/AVC (VAAPI) (codec h264)
+ V....D libvpx-vp9           libvpx VP9 (codec vp9)
 LIST
 grep -v ' libx264' "$WORK/encoders-x264" > "$WORK/encoders-openh264"
-grep -v ' libopenh264' "$WORK/encoders-openh264" > "$WORK/encoders-none"
+grep -vE ' (libopenh264|libvpx-vp9)' "$WORK/encoders-openh264" > "$WORK/encoders-none"
 # swaymsg and i3-msg: one output to the right of another, $STUB_TREE as tree
 for wm in swaymsg i3-msg; do
     cat > "$WORK/bin/$wm" <<'STUB'
@@ -221,6 +224,23 @@ expect 'i3 area, ffmpeg without libx264: libopenh264, even size' \
     'exit 0'
 run i3 output
 expect 'i3, libopenh264, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
+rm -f "$FILE"
+# Fedora's noopenh264 stub: libopenh264 is listed but can't encode: VP9
+STUB_ENCODERS=$WORK/encoders-openh264 STUB_BROKEN=libopenh264 run sway output
+expect 'sway output, libopenh264 that cannot encode: VP9' \
+    "[wf-recorder -D -y -c libvpx-vp9 -x yuv420p -p deadline=realtime -p cpu-used=8 -p row-mt=1 -p crf=32 -p b=0 -o DP-2 --audio-backend=pulse --audio=$MONITOR -C aac -f $FILE]" \
+    "[$NOTIFY Recording started Recording the screen with desktop sound to $FILE. Press a recording key again to stop.]" \
+    'exit 0'
+run sway output
+expect 'sway, VP9, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
+rm -f "$FILE"
+STUB_ENCODERS=$WORK/encoders-openh264 STUB_BROKEN=libopenh264 STUB_SINK='' run i3 output
+expect 'i3 output, libopenh264 that cannot encode: VP9' \
+    "[$FF -video_size 1280x720 -i :5+1920,0 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -crf 32 -b:v 0 -pix_fmt yuv420p $FF_MP4 $FILE]" \
+    "[$NOTIFY Recording started Recording the screen to $FILE. Press a recording key again to stop.]" \
+    'exit 0'
+run i3 output
+expect 'i3, VP9, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
 rm -f "$FILE"
 STUB_ENCODERS=$WORK/encoders-none STUB_SINK='' run i3 output
 expect 'i3 output, ffmpeg with neither encoder: libx264' \
