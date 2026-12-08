@@ -441,6 +441,7 @@ Requires:       python3
 Requires:       trawlcat
 Requires:       regolith-wallpaper-cycle
 Requires:       regolith-wm-config = %{version}-%{release}
+Requires:       rgb
 
 %description -n regolith-sway-background
 Sets the sway background from the regolith.wallpaper Xresources: an image,
@@ -493,6 +494,7 @@ Summary:        Configuration for using gtklock as the default locker
 Requires:       gtklock
 Requires:       trawlcat
 Requires:       regolith-wm-config = %{version}-%{release}
+Requires:       rgb
 
 %description -n regolith-sway-gtklock
 Configuration for using gtklock as the default locker
@@ -924,5 +926,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Mon Dec 07 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Tue Dec 08 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
