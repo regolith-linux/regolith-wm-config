@@ -1,0 +1,235 @@
+#!/usr/bin/python3 -s
+"""Keep Regolith's shortcuts on their US key positions with another keyboard layout.
+
+  regolith-wm-positional-bindings            convert, for the i3 and sway sessions
+  regolith-wm-positional-bindings --remove   undo
+
+For whom: people who type with a layout other than US (AZERTY, QWERTZ,
+Dvorak, Russian...) and want Regolith's shortcuts on the keys where a US
+keyboard has them: Super+H/J/K/L on the home row, Super+1 to Super+0 on the
+number row, and so on. i3 and sway bind most shortcuts by the character a key
+types, so with another layout these shortcuts move with the characters, or
+stop working when the layout doesn't type them. Nothing changes until you run
+this.
+
+What it does, once, when you run it: for each shipped partial of each session
+(/usr/share/regolith/{common,i3,sway}/config.d) that binds a letter, digit or
+punctuation key, it writes a copy with the same name to
+~/.config/regolith3/i3/config.d or ~/.config/regolith3/sway/config.d. A user
+partial with the name of a shipped one replaces it, so the session loads the
+copy instead. In the copy, each such `bindsym` is a `bindcode` on the key that
+runs it on a US keyboard, as that session reads `bindsym` (for example
+`bindsym $mod+q kill` becomes `bindcode $mod+24 kill`). Key codes name keys
+by position, whatever the layout. Everything else is copied as it is. Your
+own partials are never changed: if you already have a partial with the name of
+a shipped one, it is left alone and listed. Reload i3 or sway (Super+Shift+R)
+to use the copies.
+
+When to run it again: after a Regolith upgrade, since the copies stand in for
+the shipped partials and don't pick up their changes, and after changing $mod
+or a wm.binding.* resource, which it reads as a US key. Changing or adding
+keyboard layouts needs nothing.
+
+To undo: run it with --remove, or delete the files it wrote (each starts with
+"# Written by regolith-wm-positional-bindings"), then reload.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SHIPPED = "/usr/share/regolith"
+ROOT_CONFIG = "/etc/regolith/{}/config"
+USER = "~/.config/regolith3"
+SESSIONS = ("i3", "sway")
+MARKER = "# Written by regolith-wm-positional-bindings"
+# The resource tools each session reads set_from_resource from, preferred first.
+RESOURCE_TOOLS = {"i3": (["xrdb", "-query"], ["trawldb", "--query"]),
+                  "sway": (["trawldb", "--query"], ["xrdb", "-query"])}
+
+# The keys of a US keyboard that type characters: key code, then what the key
+# types without and with Shift (letters: the lower and upper case).
+US_KEYS = {
+    10: "1 exclam", 11: "2 at", 12: "3 numbersign", 13: "4 dollar", 14: "5 percent",
+    15: "6 asciicircum", 16: "7 ampersand", 17: "8 asterisk", 18: "9 parenleft",
+    19: "0 parenright", 20: "minus underscore", 21: "equal plus",
+    34: "bracketleft braceleft", 35: "bracketright braceright", 47: "semicolon colon",
+    48: "apostrophe quotedbl", 49: "grave asciitilde", 51: "backslash bar",
+    59: "comma less", 60: "period greater", 61: "slash question",
+}
+US_KEYS.update(zip(range(24, 34), "qwertyuiop"))
+US_KEYS.update(zip(range(38, 47), "asdfghjkl"))
+US_KEYS.update(zip(range(52, 59), "zxcvbnm"))
+US = {}  # keysym name -> (key code, whether it needs Shift)
+for _code, _syms in US_KEYS.items():
+    _plain, _shifted = _syms.split() if " " in _syms else (_syms, _syms.upper())
+    US[_plain], US[_shifted] = (_code, False), (_code, True)
+
+MODIFIERS = {"shift", "lock", "control", "ctrl", "mod1", "mod2", "mod3", "mod4", "mod5",
+             "alt", "super", "mode_switch", "group1", "group2", "group3", "group4"}
+BINDSYM = re.compile(r"(\s*)bindsym((?:\s+--\S+)*)\s+(\S+)(.*)", re.DOTALL)
+SET = re.compile(r"\s*set\s+(\$\S+)\s+(.*?)\s*$")
+SET_FROM_RESOURCE = re.compile(r"\s*set_from_resource\s+(\$\S+)\s+(\S+)\s*(.*?)\s*$")
+# Names the partials helper never loads: hidden files, editor and package remnants.
+REMNANTS = (".ucf-dist", ".ucf-new", ".ucf-old", ".dpkg-tmp", ".dpkg-dist", ".dpkg-new",
+            ".dpkg-old", ".tmp", ".rej", ".orig", ".bak", ".swo", ".swp", "~")
+
+
+def partial_names(folder):
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    return sorted(n for n in names if not n.startswith(".") and not n.endswith(REMNANTS)
+                  and not (len(n) > 1 and n[0] == n[-1] == "#")
+                  and os.path.isfile(os.path.join(folder, n)))
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+        return handle.read()
+
+
+def resources(wm):
+    """The resource database, from the first resource tool that answers."""
+    for command in RESOURCE_TOOLS[wm]:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10,
+                                    stdin=subprocess.DEVNULL, errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            pairs = (line.partition(":") for line in result.stdout.splitlines())
+            return {name.strip(): value.strip() for name, colon, value in pairs if colon}
+    return {}
+
+
+def expand(text, variables):
+    """The +-separated parts of text, with the variables among them expanded."""
+    return [part for word in text.split("+")
+            for part in (variables[word].split("+") if word in variables else [word])]
+
+
+def read_variables(paths, database):
+    variables = {}
+    for path in paths:
+        for line in read(path).splitlines():
+            match = SET_FROM_RESOURCE.match(line)
+            if match:
+                name, resource, value = match.groups()
+                value = database.get(resource, database.get("*" + resource, value))
+            elif SET.match(line):
+                name, value = SET.match(line).groups()
+            else:
+                continue
+            if len(value) > 1 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            variables[name] = "+".join(expand(value, variables))
+    return variables
+
+
+def convert_line(wm, line, variables):
+    """A bindsym on a key that types a character, as a bindcode on its US key."""
+    match = BINDSYM.fullmatch(line)
+    if not match:
+        return line
+    indent, flags, combo, rest = match.groups()
+    *written, key = combo.split("+")
+    *extra, key = expand(key, variables)  # a key variable may hold modifiers too
+    modifiers = expand("+".join(written + extra), variables) if written + extra else []
+    if wm == "sway" and len(key) == 1:
+        key = key.lower()  # sway reads key names regardless of case
+    if key not in US or any(m.lower() not in MODIFIERS for m in modifiers):
+        return line
+    code, shifted = US[key]
+    if wm == "sway" and shifted:
+        # sway runs a Shift character when its key is pressed with Shift, and
+        # then doesn't count Shift as one of the binding's modifiers.
+        if "shift" in (m.lower() for m in modifiers):
+            return f"{indent}# No US key runs this: {line.lstrip()}"
+        extra.append("Shift")
+    flags = "".join(" " + flag for flag in flags.split() if flag != "--to-code")
+    return f"{indent}bindcode{flags} {'+'.join(written + extra + [str(code)])}{rest}"
+
+
+def convert(wm, text, variables):
+    lines, continued = [], False
+    for line in text.splitlines(keepends=True):
+        lines.append(line if continued else convert_line(wm, line, variables))
+        continued = line.rstrip("\n").endswith("\\")
+    return "".join(lines)
+
+
+def ours(path):
+    try:
+        return not os.path.islink(path) and read(path).startswith(MARKER)
+    except OSError:
+        return False
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".positional-")
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
+        handle.write(text)
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+
+
+def convert_session(wm):
+    shipped = [os.path.join(SHIPPED, layer, "config.d") for layer in ("common", wm)]
+    user = [os.path.expanduser(os.path.join(USER, layer, "config.d"))
+            for layer in ("common-wm", wm)]
+    sources = {}  # name -> shipped partials of that name, in load order
+    for folder in shipped:
+        for name in partial_names(folder):
+            sources.setdefault(name, []).append(os.path.join(folder, name))
+    everything = [os.path.join(folder, name) for folder in shipped + user
+                  for name in partial_names(folder)]
+    variables = read_variables([ROOT_CONFIG.format(wm)] + everything, resources(wm))
+    written = set()
+    for name, paths in sorted(sources.items()):
+        original = "".join(read(path).rstrip("\n") + "\n" for path in paths)
+        converted = convert(wm, original, variables)
+        if converted == original:
+            continue
+        theirs = [os.path.join(folder, name) for folder in user
+                  if os.path.lexists(os.path.join(folder, name))
+                  and not ours(os.path.join(folder, name))]
+        if theirs:
+            print(f"{wm}: left as it is, your own partial: {theirs[-1]}")
+            continue
+        header = (f"{MARKER} from {' and '.join(paths)}.\n"
+                  f"# It replaces that partial in {wm}, with its keys on their US positions.\n"
+                  f"# To undo, delete this file or run regolith-wm-positional-bindings"
+                  f" --remove, then reload {wm}.\n\n")
+        write(os.path.join(user[1], name), header + converted)
+        written.add(name)
+        print(f"{wm}: wrote {os.path.join(user[1], name)}")
+    remove_session(wm, keep=written)  # copies of partials that no longer need one
+
+
+def remove_session(wm, keep=()):
+    folder = os.path.expanduser(os.path.join(USER, wm, "config.d"))
+    for name in partial_names(folder):
+        path = os.path.join(folder, name)
+        if name not in keep and ours(path):
+            os.unlink(path)
+            print(f"{wm}: removed {path}")
+
+
+def main(argv):
+    if argv not in ([], ["--remove"]):
+        sys.exit("usage: regolith-wm-positional-bindings [--remove]")
+    for wm in SESSIONS:
+        if argv:
+            remove_session(wm)
+        elif os.path.exists(ROOT_CONFIG.format(wm)):
+            convert_session(wm)
+    print("Reload i3 or sway (Super+Shift+R) to apply.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
