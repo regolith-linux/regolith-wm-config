@@ -23,6 +23,8 @@ HELPER = "regolith-workspace-step"
 TIMEOUT = 10.0
 # How long a press that must do nothing is given to do something anyway.
 SETTLE = 1.0
+# How long a readiness probe press is given before it is made again.
+PROBE_RETRY = 1.0
 
 # The variables the root config sets for 30_navigation, with its defaults.
 I3_CONFIG = """\
@@ -140,6 +142,32 @@ class Session:
         presses = f"{keys} x{times}" if times > 1 else keys
         check(f"{presses} on {start} -> {want} (got {got})", got == want)
 
+    def wait_until_serving(self):
+        """Wait until regolith-workspace-step carries out key presses.
+
+        Its process shows up before it has subscribed to binding events, and
+        i3 reports a binding only to the clients subscribed at that moment:
+        a press made in between is lost for good. So probe with real
+        presses, with wm.workspace.wrap set to no (and left so): next on
+        workspace 2, made again every PROBE_RETRY seconds until the focus is
+        on 3. Repeats that arrive late do nothing there, at the last
+        workspace. Then one previous press must bring the focus back to 2;
+        the helper carries out the presses in order, so once it has, no
+        probe press is left to act on the checks that follow."""
+        self.set_wrap("no")
+        self.go("2")
+        deadline = time.monotonic() + 3 * TIMEOUT
+        while self.focused() != "3":
+            if self.focused() != "2" or time.monotonic() > deadline:
+                sys.exit("FAIL: timed out waiting for regolith-workspace-step"
+                         f" to serve the keys (on {self.focused()})")
+            self.press(NEXT_KEYS[0])
+            retry = time.monotonic() + PROBE_RETRY
+            while self.focused() == "2" and time.monotonic() < retry:
+                time.sleep(0.05)
+        self.press(PREV_KEYS[0])
+        wait_for("the probe's previous press", lambda: self.focused() == "2")
+
     def open_window(self, workspace):
         self.i3.command(f"workspace --no-auto-back-and-forth {workspace}")
         root = self.dpy.screen().root
@@ -187,6 +215,7 @@ def main():
         wait_for("regolith-workspace-step to start", helpers)
         for n in ("1", "2", "3"):
             session.open_window(n)
+        session.wait_until_serving()
 
         # Without the value, and with any value other than no or false, the
         # keys wrap around as before.
@@ -230,6 +259,7 @@ def main():
         session.connect()
         wait_for("one regolith-workspace-step after the restart",
                  lambda: len(helpers()) == 1 and helpers() != before)
+        session.wait_until_serving()
         session.step("3", NEXT_KEYS[0], "3")
         session.step("3", PREV_KEYS[0], "2")
         check("one instance after i3-msg restart", len(helpers()) == 1)
