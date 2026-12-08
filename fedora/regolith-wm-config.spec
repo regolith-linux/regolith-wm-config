@@ -590,6 +590,7 @@ make -f fedora/Makefile check
 %dir /usr/lib/regolith
 /usr/bin/regolith-look-selector
 /usr/bin/regolith-wm-partials
+/usr/bin/regolith-wm-positional-bindings
 /usr/lib/regolith/regolith-wm-colour.sh
 
 %files -n regolith-i3-root-config

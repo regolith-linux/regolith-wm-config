@@ -40,6 +40,7 @@ check:
 	bash tests/check-next-workspace.sh
 	bash tests/check-terminal-alt.sh
 	bash tests/check-screen-record.sh
+	bash tests/check-positional-bindings.sh
 
 .PHONY: install-regolith-wm-config
 install-regolith-wm-config:
@@ -49,6 +50,8 @@ install-regolith-wm-config:
 	$(CP) scripts/regolith-wm-colour.sh "$(DESTDIR)/usr/lib/regolith/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-wm-partials "$(DESTDIR)/usr/bin/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-wm-positional-bindings "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-root-config
