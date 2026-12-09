@@ -31,6 +31,8 @@ while [ "$#" -ge 2 ]; do
     if [ "$1" = --style ]; then cat "$2" > "$STUB_LOG.css"; fi
     shift
 done
+# The system suspends and resumes with the lid open while the lock starts
+if [ -n "${STUB_LID_OPENS_ON_LOCK:-}" ]; then echo 'LidClosed b false' > "$STUB_LOGIND"; fi
 STUB
 # swaylock, another lock application: the same, after its name
 cat > "$WORK/bin/swaylock" <<'STUB'
@@ -46,13 +48,21 @@ STUB
 cat > "$WORK/bin/swaymsg" <<'STUB'
 #!/bin/sh
 if [ "$1" = -t ] && [ "$2" = get_outputs ]; then
-    echo "${STUB_OUTPUTS:-[{\"name\":\"eDP-1\"}]}"
+    # (a "}" inside ${STUB_OUTPUTS:-...} would end the expansion)
+    panel='[{"name":"eDP-1"}]'
+    echo "${STUB_OUTPUTS:-$panel}"
     exit 0
 fi
 echo "[swaymsg $*]" >> "$STUB_LOG"
 STUB
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/busctl"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/on_ac_power"
+# busctl get-property <service> <object> <interface> <property>: print the
+# property's line in $STUB_LOGIND ("LidClosed b true"), or nothing, as when
+# logind can't be asked
+cat > "$WORK/bin/busctl" <<'STUB'
+#!/bin/sh
+if [ -f "$STUB_LOGIND" ]; then sed -n "s/^$5 //p" "$STUB_LOGIND"; fi
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/systemd-ac-power"
 # shellcheck disable=SC2016 # expanded by the stand-in, not here
 printf '#!/bin/sh\necho "[systemctl $*]" >> "$STUB_LOG"\n' > "$WORK/bin/systemctl"
 chmod +x "$WORK/bin/"*
@@ -64,8 +74,34 @@ cat > "$WORK/rgb.txt" <<'EOF'
  70 130 180		SteelBlue
 EOF
 
+# gsettings: with $STUB_CLOCK ("<clock-format> <clock-show-seconds>
+# <clock-show-date> <clock-show-weekday>", or fewer words), list those keys
+# of org.gnome.desktop.interface; without it, fail as gsettings does
+# without the schema
+cat > "$WORK/bin/gsettings" <<'STUB'
+#!/bin/sh
+if [ "$*" != "list-recursively org.gnome.desktop.interface" ] || [ -z "${STUB_CLOCK:-}" ]; then
+    echo "No such schema" >&2
+    exit 1
+fi
+set -- $STUB_CLOCK
+i=org.gnome.desktop.interface
+[ -n "${1:-}" ] && echo "$i clock-format '$1'"
+echo "$i clock-show-date-extra false"
+[ -n "${2:-}" ] && echo "$i clock-show-seconds $2"
+[ -n "${3:-}" ] && echo "$i clock-show-date $3"
+[ -n "${4:-}" ] && echo "$i clock-show-weekday $4"
+echo "$i cursor-theme 'Yaru'"
+STUB
+chmod +x "$WORK/bin/gsettings"
+# No system-wide gtklock config, and no clock settings unless a check sets
+# them
+export XDG_CONFIG_DIRS=$WORK/xdg
+unset STUB_CLOCK
+
 mkdir -p "$WORK/run"
 export STUB_RESOURCES=$WORK/resources STUB_LOG=$WORK/log HOME=$WORK/home
+export STUB_LOGIND=$WORK/logind
 export REGOLITH_RGB_TXT=$WORK/rgb.txt XDG_RUNTIME_DIR=$WORK/run
 unset XDG_CONFIG_HOME
 # The stylesheet regolith-sway-gtklock writes for gtklock
@@ -261,6 +297,51 @@ run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP' \
     "regolith.lockscreen.wallpaper.file: $SPACE"
 expect 'lid close, SLEEP: locks first' '[-d]' '[--style]' "[$CSS]" '[--background]' "[$SPACE]" -- '[systemctl suspend]'
 
+# The clock and the date follow Settings > Date & Time: gtklock gets the time
+# and date formats of GNOME's wall clock, before the other arguments
+for case in '24h false false false|%R|' '24h true false false|%R:%S|' \
+            '24h false true false|%R|%b %-e' '24h false true true|%R|%a %b %-e' \
+            '24h false false true|%R|%a' '24h true true true|%R:%S|%a %b %-e' \
+            '12h false false false|%-l:%M %p|' '12h true false false|%-l:%M:%S %p|' \
+            '12h false true false|%-l:%M %p|%b %-e' '12h true true true|%-l:%M:%S %p|%a %b %-e' \
+            '12h false false true|%-l:%M %p|%a'; do
+    IFS='|' read -r keys time day <<< "$case"
+    export STUB_CLOCK=$keys
+    run regolith-sway-gtklock
+    expect "clock $keys: -t '$time' -D '$day'" '[-t]' "[$time]" '[-D]' "[$day]" --
+done
+export STUB_CLOCK='12h false true false'
+run regolith-sway-gtklock "regolith.lockscreen.wallpaper.file: $SPACE"
+expect 'clock: before the stylesheet and the image' '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' \
+    '[--style]' "[$CSS]" '[--background]' "[$SPACE]" --
+run 'regolith-sway-gtklock -d -t %H:%M'
+expect "clock: the caller's arguments after it, so their -t wins" '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' \
+    '[-d]' '[-t]' '[%H:%M]' --
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'clock: lid close, SLEEP' '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' '[-d]' -- '[systemctl suspend]'
+# A format set in the config.ini gtklock reads is left to gtklock: the
+# user's, or else the first one in the system config folders
+mkdir -p "$WORK/home/.config/gtklock" "$WORK/xdg/gtklock"
+printf '[main]\ntime-format = %%I:%%M\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: user's config.ini time-format" '[-D]' '[%b %-e]' --
+printf '[main]\n  date-format=%%A\ntime-format = %%I:%%M\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: user's config.ini time-format and date-format" --
+printf '[main]\ndate-format = %%A\n' > "$WORK/xdg/gtklock/config.ini"
+printf '[main]\nidle-hide = true\n' > "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: the user's config.ini, not the system one" '[-t]' '[%-l:%M %p]' '[-D]' '[%b %-e]' --
+rm "$WORK/home/.config/gtklock/config.ini"
+run regolith-sway-gtklock
+expect "clock: system config.ini date-format" '[-t]' '[%-l:%M %p]' --
+rm -r "$WORK/home/.config/gtklock" "$WORK/xdg/gtklock"
+# Keys gsettings can't read: both left to gtklock
+export STUB_CLOCK='24h false'
+run regolith-sway-gtklock
+expect 'clock: keys missing, no formats' --
+unset STUB_CLOCK
+
 # wm.program.lock_sway still replaces the default
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: LOCK' \
     'wm.program.lock_sway: gtklock --idle-hide' "regolith.lockscreen.wallpaper.file: $SPACE"
@@ -302,5 +383,39 @@ expect 'two monitors, no panel: lid open changes nothing'
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP' 'wm.clamshell.display: Virtual-1'
 expect 'wm.clamshell.display: that output turned off' '[swaymsg output Virtual-1 disable]'
 unset STUB_OUTPUTS
+
+# A lid close event that races with a suspend started another way (the sleep
+# keybinding). logind's answers come from $STUB_LOGIND; without it, as in the
+# tests above, the lid close action runs.
+logind() { printf '%s\n' "$@" > "$STUB_LOGIND"; }
+# Closed after the session was frozen: sway gets the event on resume, with
+# the lid open again
+logind 'LidClosed b false' 'PreparingForSleep b false'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.battery: SLEEP'
+expect 'lid open again, SLEEP: nothing done'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: LOCK'
+expect 'lid open again, LOCK: nothing done'
+export STUB_OUTPUTS='[{"name":"HDMI-A-1"},{"name":"eDP-1"}]'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'lid open again, clamshell: panel left on'
+unset STUB_OUTPUTS
+run 'regolith-sway-clamshell LID_OPEN'
+expect 'lid open: panel turned on' '[swaymsg output eDP-1 enable]'
+# Closed before the session was frozen: the system is already going to sleep
+logind 'LidClosed b true' 'PreparingForSleep b true'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'going to sleep, SLEEP: no second suspend'
+export STUB_OUTPUTS='[{"name":"HDMI-A-1"},{"name":"eDP-1"}]'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'going to sleep, clamshell: panel still turned off' '[swaymsg output eDP-1 disable]'
+unset STUB_OUTPUTS
+# Not going to sleep: the lid close action runs
+logind 'LidClosed b true' 'PreparingForSleep b false'
+run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'lid closed, SLEEP: locks and suspends' '[-d]' -- '[systemctl suspend]'
+# The system suspends and resumes with the lid open while the lock starts
+run 'STUB_LID_OPENS_ON_LOCK=1 regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
+expect 'lid opened during the lock, SLEEP: locks, no suspend' '[-d]' --
+rm -f "$STUB_LOGIND"
 
 exit $status

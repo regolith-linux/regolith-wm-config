@@ -407,7 +407,9 @@ Description: Configuration for providing functionality equivalent
 Package: regolith-sway-media-keys
 Architecture: any
 Depends: ${misc:Depends},
+  regolith-wm-quick-toggles (= ${binary:Version}),
   gir1.2-glib-2.0,
+  libglib2.0-bin,
   libgtk-3-bin,
   playerctl,
   python3,
@@ -467,7 +469,7 @@ Description: Rotate the Regolith wallpaper through a folder or a slideshow
 Package: regolith-sway-polkit
 Architecture: any
 Depends: ${misc:Depends},
-    mate-polkit-bin,
+    mate-polkit,
     regolith-wm-config
 Conflicts: regolith-sway-polkit-xwayland
 Description: Configuration for providing media key functionality
@@ -475,7 +477,7 @@ Description: Configuration for providing media key functionality
 Package: regolith-sway-polkit-xwayland
 Architecture: any
 Depends: ${misc:Depends},
-    mate-polkit-bin,
+    mate-polkit,
     regolith-wm-config
 Conflicts: regolith-sway-polkit
 Description: Configuration for providing media key functionality
@@ -533,8 +535,7 @@ Description: Configurations to increase or decrease gaps in sway
 Package: regolith-sway-clamshell
 Architecture: any
 Depends: ${misc:Depends},
-  regolith-wm-config,
-  powermgmt-base
+  regolith-wm-config
 Description: Configurations to control lid close behaviour
 
 Package: regolith-sway-kbd-layout
@@ -554,10 +555,15 @@ Package: regolith-wm-quick-toggles
 Architecture: any
 Depends: ${misc:Depends},
   regolith-wm-config,
+  gir1.2-glib-2.0,
+  gir1.2-gtk-3.0,
   gsettings-desktop-schemas,
+  libcairo2,
+  librsvg2-2,
   python3,
   python3-gi
 Recommends: gnome-settings-daemon-common,
+  regolith-avizo,
   upower
 Breaks: regolith-powerd (<< 0.8.0)
 Description: Quick toggle keys for i3 and sway

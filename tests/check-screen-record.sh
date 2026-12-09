@@ -1,10 +1,11 @@
 #!/bin/bash
 # Run regolith-screen-record against stand-ins for swaymsg, i3-msg, slurp,
 # slop, pactl, notify-send, wf-recorder and ffmpeg, and check the recorder
-# command lines, the file names, the notifications, and that the next key
-# stops the recording. Also check that i3's and sway's 80_screen_recording
-# bind the same three keys with the same resources and viewer labels. Run
-# from the top of the source tree (debian/rules runs it at build time).
+# command lines (and their encoder for the encoders ffmpeg lists), the file
+# names, the notifications, and that the next key stops the recording. Also
+# check that i3's and sway's 80_screen_recording bind the same three keys
+# with the same resources and viewer labels. Run from the top of the source
+# tree (debian/rules runs it at build time).
 set -eu
 
 SCRIPTS=$PWD/scripts
@@ -20,12 +21,15 @@ mkdir -p "$WORK/bin" "$WORK/home/.config" "$WORK/run"
 echo 'XDG_VIDEOS_DIR="$HOME/My Videos"' > "$WORK/home/.config/user-dirs.dirs"
 
 # The recorders: log the call, keep running, write the file on SIGINT.
-# wf-recorder --help prints $STUB_WF_HELP.
+# wf-recorder --help prints $STUB_WF_HELP, ffmpeg -encoders $STUB_ENCODERS.
 cat > "$WORK/bin/wf-recorder" <<'STUB'
 #!/usr/bin/env python3
 import os, signal, sys, time
 if sys.argv[1:] == ["--help"]:
     print(open(os.environ["STUB_WF_HELP"]).read())
+    sys.exit(0)
+if "-encoders" in sys.argv:
+    print(open(os.environ["STUB_ENCODERS"]).read())
     sys.exit(0)
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write("[%s %s]\n" % (os.path.basename(sys.argv[0]), " ".join(sys.argv[1:])))
@@ -49,6 +53,16 @@ cat > "$WORK/wf-help-0.5" <<'HELP'
 HELP
 grep -vE -- '--(audio-backend|overwrite)' "$WORK/wf-help-0.5" > "$WORK/wf-help-0.4"
 grep -vE -- '--(audio-codec|no-damage)' "$WORK/wf-help-0.4" > "$WORK/wf-help-0.2"
+# ffmpeg -encoders with libx264 and libopenh264, without libx264 (Fedora's
+# ffmpeg-free), and with neither (excerpts)
+cat > "$WORK/encoders-x264" <<'LIST'
+ V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
+ V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 RGB (codec h264)
+ V....D libopenh264          OpenH264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)
+ V....D h264_vaapi           H.264/AVC (VAAPI) (codec h264)
+LIST
+grep -v ' libx264' "$WORK/encoders-x264" > "$WORK/encoders-openh264"
+grep -v ' libopenh264' "$WORK/encoders-openh264" > "$WORK/encoders-none"
 # swaymsg and i3-msg: one output to the right of another, $STUB_TREE as tree
 for wm in swaymsg i3-msg; do
     cat > "$WORK/bin/$wm" <<'STUB'
@@ -84,7 +98,7 @@ STUB
 printf '#!/bin/sh\necho "2026-11-05 10-20-30"\n' > "$WORK/bin/date"
 chmod +x "$WORK/bin/"*
 
-export STUB_LOG=$WORK/log STUB_WF_HELP=$WORK/wf-help-0.5 STUB_SEL='' STUB_SINK=alsa_output.pci.analog-stereo STUB_TREE='{}'
+export STUB_LOG=$WORK/log STUB_WF_HELP=$WORK/wf-help-0.5 STUB_ENCODERS=$WORK/encoders-x264 STUB_SEL='' STUB_SINK=alsa_output.pci.analog-stereo STUB_TREE='{}'
 export PATH="$SCRIPTS:$WORK/bin:$PATH" HOME=$WORK/home XDG_RUNTIME_DIR=$WORK/run DISPLAY=:5
 unset XDG_CONFIG_HOME
 
@@ -187,6 +201,34 @@ expect 'i3 output, after the recorder died: a new recording of the focused outpu
     'exit 0'
 run i3 output
 expect 'i3, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
+
+# Without libx264, as in Fedora's ffmpeg-free, both recorders encode with
+# libopenh264, which has no presets; with neither encoder, libx264 stays
+rm -f "$FILE"
+STUB_ENCODERS=$WORK/encoders-openh264 run sway output
+expect 'sway output, ffmpeg without libx264: libopenh264' \
+    "[wf-recorder -D -y -c libopenh264 -x yuv420p -p rc_mode=off -o DP-2 --audio-backend=pulse --audio=$MONITOR -C aac -f $FILE]" \
+    "[$NOTIFY Recording started Recording the screen with desktop sound to $FILE. Press a recording key again to stop.]" \
+    'exit 0'
+run sway output
+expect 'sway, libopenh264, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
+rm -f "$FILE"
+STUB_ENCODERS=$WORK/encoders-openh264 STUB_SEL="10 20 301 201" run i3 area
+expect 'i3 area, ffmpeg without libx264: libopenh264, even size' \
+    "[slop -f %x %y %w %h]" \
+    "[$FF -video_size 300x200 -i :5+10,20 -f pulse -i $MONITOR -c:v libopenh264 -rc_mode off -pix_fmt yuv420p -c:a aac $FF_MP4 $FILE]" \
+    "[$NOTIFY Recording started Recording the selected area with desktop sound to $FILE. Press a recording key again to stop.]" \
+    'exit 0'
+run i3 output
+expect 'i3, libopenh264, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
+rm -f "$FILE"
+STUB_ENCODERS=$WORK/encoders-none STUB_SINK='' run i3 output
+expect 'i3 output, ffmpeg with neither encoder: libx264' \
+    "[$FF -video_size 1280x720 -i :5+1920,0 $FF_OUT $FF_MP4 $FILE]" \
+    "[$NOTIFY Recording started Recording the screen to $FILE. Press a recording key again to stop.]" \
+    'exit 0'
+run i3 output
+expect 'i3, neither encoder, recording: the next key stops it' "[$NOTIFY Recording saved $FILE]" 'exit 0'
 
 run i3 everything
 expect 'unknown mode: usage' 'exit 2'

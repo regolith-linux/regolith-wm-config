@@ -26,11 +26,17 @@ exit_with_error() {
   exit 1
 }
 
-# on_ac_power exits 0 on mains power, 1 on battery and 255 when the power
-# source is unknown (no power sensors); only exit status 1 means battery.
+# systemd-ac-power makes the same check as logind does to choose between
+# HandleLidSwitchExternalPower and HandleLidSwitch. With --verbose it prints
+# "yes" on mains power or when the power source is unknown (no power
+# sensors), and "no" on battery; only "no" means battery. It prints nothing
+# when it fails, which logind counts as mains power too. It is part of
+# systemd on every distribution (in /usr/bin, or in /usr/lib/systemd on
+# Ubuntu 22.04), unlike Debian's on_ac_power, which answers the same way.
 on_battery() {
-  on_ac_power
-  [[ $? -eq 1 ]]
+  local AC_POWER
+  AC_POWER=$( command -v systemd-ac-power || echo /usr/lib/systemd/systemd-ac-power )
+  [[ "$( "$AC_POWER" --verbose 2>/dev/null )" == "no" ]]
 }
 
 # The lock program is wm.program.lock_sway, as for the lock key. When it is
@@ -116,10 +122,42 @@ logind_lid_action() {
   esac
 }
 
+# Print logind's boolean property $1 as "true" or "false", or nothing when
+# logind cannot be asked.
+logind_bool() {
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager "$1" 2>/dev/null | sed -n 's/^b \(true\|false\)$/\1/p'
+}
+
+# Succeed when a lid close event should not be acted on, because the lid has
+# been opened again or the system is already on its way to sleep.
+#
+# Lid close events race with a suspend started another way, such as the sleep
+# keybinding. If the lid closes before the session is frozen, a lid close
+# action would queue a second suspend that logind runs right after resume. If
+# the lid closes after the session is frozen, sway only gets the close event
+# on resume, together with the open event. When logind cannot be asked, the
+# event is acted on as before.
+lid_close_is_stale() {
+  if [[ "$( logind_bool LidClosed )" == "false" ]]; then
+    echo "Lid is open again, ignoring stale lid close event"
+    return 0
+  fi
+  if [[ "$( logind_bool PreparingForSleep )" == "true" ]]; then
+    echo "System is already going to sleep, ignoring lid close event"
+    return 0
+  fi
+  return 1
+}
+
 exec_lid_close_action() {
+  lid_close_is_stale && exit 0
   case "$1" in
     "SLEEP" | "HIBERNATE" | "HYBRID_SLEEP" | "SUSPEND_THEN_HIBERNATE")
       lock_before_sleep
+      # The session can be frozen for a suspend while the locker starts and
+      # thawed with the lid open, so check again.
+      lid_close_is_stale && exit 0
       ;;
   esac
   exec $2
@@ -136,6 +174,13 @@ handle_clamshell() {
     exit_with_error "clamshell mode: Unhandled ACTION_TYPE - $ACTION_TYPE"
   fi
 }
+
+# A LID_CLOSE event that arrives once the lid is open again (see
+# lid_close_is_stale) must not turn off the inbuilt display either.
+if [[ "$ACTION_TYPE" == "LID_CLOSE" && "$( logind_bool LidClosed )" == "false" ]]; then
+  echo "Lid is open again, ignoring stale lid close event"
+  exit 0
+fi
 
 # The inbuilt display is the first output on a laptop panel connector: eDP,
 # LVDS (older laptops) or DSI (tablets and some small laptops). With none of
