@@ -8,7 +8,9 @@
                                                     step or switch the keyboard
                                                     backlight
 
-Every change is confirmed with a desktop notification. Each feature keeps a
+Every change is shown on the session's on-screen display, as GNOME shows it
+(regolith_osd: the desktop's OSD, or avizo in the sway session). Where there
+is none, a desktop notification confirms it instead. Each feature keeps a
 single notification: its id is kept in the session's runtime directory and
 passed back as replaces_id, so a press replaces the previous message, also
 when it comes from another process. Presses of one feature are handled one
@@ -65,6 +67,10 @@ HOLDER_XML = """
 
 DBUS = "org.freedesktop.DBus"
 DBUS_PATH = "/org/freedesktop/DBus"
+
+# Where regolith_osd is installed; the copy next to this script is preferred,
+# as when it runs from the source tree.
+LIBDIR = "/usr/lib/regolith"
 
 
 def warn(message):
@@ -154,6 +160,24 @@ def notify(slot, summary, body="", icon=""):
     write_int(path, nid)
 
 
+def osd(icon, label=None, level=None):
+    """Show the press on the session's OSD; False where none showed it."""
+    if LIBDIR not in sys.path:
+        sys.path.append(LIBDIR)
+    try:
+        import regolith_osd
+    except ImportError as err:
+        warn("cannot show the on-screen display: %s" % err)
+        return False
+    return regolith_osd.show(icon, label, level)
+
+
+def feedback(slot, summary, body="", icon="", label=None, level=None):
+    """Show the press on the OSD, or else in the feature's notification."""
+    if not osd(icon, label, level):
+        notify(slot, summary, body, icon=icon)
+
+
 def settings(schema):
     source = Gio.SettingsSchemaSource.get_default()
     if source is None or source.lookup(schema, True) is None:
@@ -175,9 +199,9 @@ def touchpad(action):
         tp.set_string("send-events", value)
         Gio.Settings.sync()
     if value == "enabled":
-        notify("touchpad", "Touchpad on", icon="input-touchpad-symbolic")
+        feedback("touchpad", "Touchpad on", icon="input-touchpad-symbolic")
     else:
-        notify("touchpad", "Touchpad off", icon="touchpad-disabled-symbolic")
+        feedback("touchpad", "Touchpad off", icon="touchpad-disabled-symbolic")
 
 
 # ------------------------------------------------------------- night light
@@ -188,10 +212,11 @@ def night_light():
     color.set_boolean("night-light-enabled", enabled)
     Gio.Settings.sync()
     if enabled:
-        notify("night-light", "Night Light on", icon="night-light-symbolic")
+        feedback("night-light", "Night Light on", icon="night-light-symbolic",
+                 label="Night Light on")
     else:
-        notify("night-light", "Night Light off",
-               icon="night-light-disabled-symbolic")
+        feedback("night-light", "Night Light off",
+                 icon="night-light-disabled-symbolic", label="Night Light off")
 
 
 # ------------------------------------------------------ keyboard backlight
@@ -233,9 +258,9 @@ def keyboard_backlight(action):
         except GLib.Error as err:
             warn("cannot set the keyboard backlight: %s" % err.message)
             return
-    notify("keyboard-backlight",
-           "Keyboard backlight %d%%" % percent(value, maximum),
-           icon="keyboard-brightness-symbolic")
+    shown = percent(value, maximum)
+    feedback("keyboard-backlight", "Keyboard backlight %d%%" % shown,
+             icon="keyboard-brightness-symbolic", level=shown / 100)
 
 
 # -------------------------------------------------------------- stay awake
@@ -244,18 +269,20 @@ def stay_awake():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     if has_owner(bus, HOLDER_NAME):
         release_holder(bus)
-        notify("stay-awake", "Stay awake off",
-               "The session can go idle again.",
-               icon="preferences-desktop-screensaver-symbolic")
+        feedback("stay-awake", "Stay awake off",
+                 "The session can go idle again.",
+                 icon="preferences-desktop-screensaver-symbolic",
+                 label="Stay awake off")
         return
     if has_owner(bus, SESSION_MANAGER) and start_holder():
-        notify("stay-awake", "Stay awake on",
-               "The session does not go idle until the next press.",
-               icon="preferences-desktop-screensaver-symbolic")
+        feedback("stay-awake", "Stay awake on",
+                 "The session does not go idle until the next press.",
+                 icon="preferences-desktop-screensaver-symbolic",
+                 label="Stay awake on")
         return
-    notify("stay-awake", "Stay awake unavailable",
-           "The session manager is not running.",
-           icon="dialog-warning-symbolic")
+    feedback("stay-awake", "Stay awake unavailable",
+             "The session manager is not running.",
+             icon="dialog-warning-symbolic", label="Stay awake unavailable")
 
 
 def release_holder(bus):

@@ -412,6 +412,8 @@ install-regolith-wm-quick-toggles:
 	$(CP) usr/share/regolith/sway/config.d/66_keyboard_backlight "$(DESTDIR)/usr/share/regolith/sway/config.d/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-quick-toggle "$(DESTDIR)/usr/bin/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/regolith"
+	$(CP) scripts/regolith_osd.py "$(DESTDIR)/usr/lib/regolith/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install post-install

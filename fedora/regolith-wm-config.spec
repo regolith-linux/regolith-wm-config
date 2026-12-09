@@ -412,6 +412,7 @@ to gnome-settings-daemon.
 
 %package -n regolith-sway-media-keys
 Summary:        Configuration for providing media key functionality
+Requires:       regolith-wm-quick-toggles = %{version}-%{release}
 Requires:       glib2
 Requires:       gtk3
 Requires:       playerctl
@@ -565,9 +566,14 @@ Enable window and screen captures
 %package -n regolith-wm-quick-toggles
 Summary:        Quick toggle keys for i3 and sway
 Requires:       regolith-wm-config
+Requires:       glib2
+Requires:       (gtk3 and gobject-introspection)
 Requires:       gsettings-desktop-schemas
+Requires:       cairo
+Requires:       librsvg2
 Requires:       python3
 Requires:       python3-gobject
+Recommends:     regolith-avizo
 Recommends:     upower
 Conflicts:      regolith-powerd < 0.8.0
 
@@ -916,15 +922,17 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/80_grimshot
 
 %files -n regolith-wm-quick-toggles
+%dir /usr/lib/regolith
 %dir /usr/share/regolith
 %dir /usr/share/regolith/common
 %dir /usr/share/regolith/common/config.d
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-quick-toggle
+/usr/lib/regolith/regolith_osd.py
 /usr/share/regolith/common/config.d/65_quick_toggles
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Tue Dec 08 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Wed Dec 09 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
