@@ -1,7 +1,8 @@
 ###############################################################################
 # Quick toggles: stay awake, the touchpad and Night Light
 ###############################################################################
-# Each key confirms the new state with a notification (regolith-quick-toggle).
+# Each key shows the new state on the on-screen display, or in a notification
+# where there is none (regolith-quick-toggle).
 # The keyboard-backlight keys of the sway session are in 66_keyboard_backlight;
 # in the X11 session gnome-settings-daemon handles them.
 
