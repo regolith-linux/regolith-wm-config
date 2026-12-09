@@ -26,11 +26,17 @@ exit_with_error() {
   exit 1
 }
 
-# on_ac_power exits 0 on mains power, 1 on battery and 255 when the power
-# source is unknown (no power sensors); only exit status 1 means battery.
+# systemd-ac-power makes the same check as logind does to choose between
+# HandleLidSwitchExternalPower and HandleLidSwitch. With --verbose it prints
+# "yes" on mains power or when the power source is unknown (no power
+# sensors), and "no" on battery; only "no" means battery. It prints nothing
+# when it fails, which logind counts as mains power too. It is part of
+# systemd on every distribution (in /usr/bin, or in /usr/lib/systemd on
+# Ubuntu 22.04), unlike Debian's on_ac_power, which answers the same way.
 on_battery() {
-  on_ac_power
-  [[ $? -eq 1 ]]
+  local AC_POWER
+  AC_POWER=$( command -v systemd-ac-power || echo /usr/lib/systemd/systemd-ac-power )
+  [[ "$( "$AC_POWER" --verbose 2>/dev/null )" == "no" ]]
 }
 
 # The lock program is wm.program.lock_sway, as for the lock key. When it is
