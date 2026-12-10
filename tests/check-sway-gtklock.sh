@@ -43,14 +43,28 @@ echo -- >> "$STUB_LOG"
 STUB
 
 # The lid close script also asks sway, logind and the power supply. sway's
-# outputs are $STUB_OUTPUTS (a laptop panel alone by default); other
-# commands are logged.
+# outputs are $STUB_OUTPUTS (a laptop panel alone by default), all on once
+# an output was enabled; other commands are logged. With $STUB_SWAY_STALL
+# ("<first> <last>"), the calls with these numbers, counted from 1 in each
+# run, get no response and are lost, as while sway is busy; with
+# $STUB_LID_CLOSES_ON_STALL the lid is closed during them.
 cat > "$WORK/bin/swaymsg" <<'STUB'
 #!/bin/sh
+if [ -n "${STUB_SWAY_STALL:-}" ]; then
+    echo call >> "$STUB_LOG.calls"
+    call=$(wc -l < "$STUB_LOG.calls")
+    if [ "$call" -ge "${STUB_SWAY_STALL% *}" ] && [ "$call" -le "${STUB_SWAY_STALL#* }" ]; then
+        if [ -n "${STUB_LID_CLOSES_ON_STALL:-}" ]; then echo 'LidClosed b true' > "$STUB_LOGIND"; fi
+        echo "Unable to receive IPC response" >&2
+        exit 1
+    fi
+fi
 if [ "$1" = -t ] && [ "$2" = get_outputs ]; then
     # (a "}" inside ${STUB_OUTPUTS:-...} would end the expansion)
     panel='[{"name":"eDP-1"}]'
-    echo "${STUB_OUTPUTS:-$panel}"
+    on=false
+    if grep -q '^\[swaymsg output .* enable' "$STUB_LOG"; then on=true; fi
+    echo "${STUB_OUTPUTS:-$panel}" | sed "s/}/,\"active\":$on,\"dpms\":$on}/g"
     exit 0
 fi
 echo "[swaymsg $*]" >> "$STUB_LOG"
@@ -127,7 +141,7 @@ run() {
     local cmd=$1; shift
     printf '%s\n' "$@" > "$STUB_RESOURCES"
     : > "$STUB_LOG"
-    rm -f "$STUB_LOG.css" "$CSS"
+    rm -f "$STUB_LOG.css" "$STUB_LOG.calls" "$CSS"
     sh -c "$cmd" > /dev/null 2> "$WORK/err" || echo "exit status $?" >> "$WORK/err"
 }
 
@@ -430,7 +444,7 @@ for panel in eDP-1 LVDS-1 DSI-1; do
     run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
     expect "clamshell, $panel: panel turned off" "[swaymsg output $panel disable]"
     run 'regolith-sway-clamshell LID_OPEN'
-    expect "clamshell, $panel: panel turned on" "[swaymsg output $panel enable]"
+    expect "clamshell, $panel: panel turned on" "[swaymsg output $panel enable dpms on]"
 done
 # Two monitors and no laptop panel: docked, logind's HandleLidSwitchDocked
 # decides, "ignore" when unset, whatever wm.lidclose.action.power says
@@ -477,7 +491,27 @@ run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'
 expect 'lid open again, clamshell: panel left on'
 unset STUB_OUTPUTS
 run 'regolith-sway-clamshell LID_OPEN'
-expect 'lid open: panel turned on' '[swaymsg output eDP-1 enable]'
+expect 'lid open: panel turned on' '[swaymsg output eDP-1 enable dpms on]'
+# sway doesn't respond for a while after resume, as when the external monitor
+# was unplugged during the suspend: the panel is still turned on
+run 'STUB_SWAY_STALL="1 2" regolith-sway-clamshell LID_OPEN'
+expect 'lid open, sway busy at first: panel turned on' '[swaymsg output eDP-1 enable dpms on]'
+run 'STUB_SWAY_STALL="2 5" regolith-sway-clamshell LID_OPEN'
+expect 'lid open, sway busy when the panel is enabled: panel turned on' '[swaymsg output eDP-1 enable dpms on]'
+export STUB_OUTPUTS='[{"name":"HDMI-A-1"},{"name":"eDP-1"}]'
+run 'STUB_SWAY_STALL="2 5" regolith-sway-clamshell LID_OPEN'
+expect 'lid open, clamshell, sway busy: panel turned on' '[swaymsg output eDP-1 enable dpms on]'
+unset STUB_OUTPUTS
+run 'STUB_SWAY_STALL="2 3" STUB_LID_CLOSES_ON_STALL=1 regolith-sway-clamshell LID_OPEN'
+expect 'lid closed again while sway is busy: panel left off'
+logind 'LidClosed b false' 'PreparingForSleep b false'
+run 'regolith-sway-clamshell LID_OPEN' 'wm.clamshell.display: eDP-2'
+expect 'lid open, wm.clamshell.display not connected: tried once' '[swaymsg output eDP-2 enable dpms on]'
+# sway never responds: a lid close still locks and suspends
+logind 'LidClosed b true' 'PreparingForSleep b false'
+sed 's/^SWAY_RETRY_SECONDS=.*/SWAY_RETRY_SECONDS=1/' "$SCRIPTS/regolith-sway-clamshell" > "$WORK/clamshell-impatient"
+run "STUB_SWAY_STALL='1 999' bash '$WORK/clamshell-impatient' LID_CLOSE" 'wm.lidclose.action.power: SLEEP'
+expect 'lid close, no response from sway: locks and suspends' '[-d]' -- '[systemctl suspend]'
 # Closed before the session was frozen: the system is already going to sleep
 logind 'LidClosed b true' 'PreparingForSleep b true'
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: SLEEP'

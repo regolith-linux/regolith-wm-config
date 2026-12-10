@@ -284,13 +284,74 @@ exec_lid_close_action() {
   exec /bin/sh -c "$2" {LID_CLOSE_LOCK}>&-
 }
 
+# Right after resume sway can be unresponsive for many seconds, for example
+# while the kernel tries to bring up an external display that was unplugged
+# during the suspend. swaymsg gives up after 3 seconds and the request is
+# lost, so requests that matter are repeated for this long.
+SWAY_RETRY_SECONDS=30
+
+# Print sway's outputs as JSON, waiting for sway to respond. Fails when it
+# doesn't.
+get_outputs() {
+  local OUTPUTS
+  local DEADLINE=$(( SECONDS + SWAY_RETRY_SECONDS ))
+  while true; do
+    OUTPUTS=$( swaymsg -t get_outputs --raw )
+    if [[ -n "$OUTPUTS" ]]; then
+      echo "$OUTPUTS"
+      return 0
+    fi
+    (( SECONDS < DEADLINE )) || return 1
+    sleep 0.5
+  done
+}
+
+# Print "on" or "off" for the inbuilt display, "missing" when sway has no
+# such output, or nothing when sway doesn't respond. Like sway, this takes
+# an output name or "make model serial".
+inbuilt_display_state() {
+  swaymsg -t get_outputs --raw | jq -r --arg name "$INBUILT_DISPLAY" '
+    [ .[] | select(.name == $name or "\(.make) \(.model) \(.serial)" == $name) ]
+    | if length == 0 then "missing"
+      elif any(.[]; .active and .dpms) then "on"
+      else "off" end'
+}
+
+# Turn on the inbuilt display and check that it is on, trying again if not.
+# "dpms on" is included because the one swayidle sends on resume can be lost
+# in the same way. Stops if the lid is closed again in the meantime.
+enable_inbuilt_display() {
+  local DEADLINE=$(( SECONDS + SWAY_RETRY_SECONDS ))
+  while true; do
+    if [[ "$( logind_bool LidClosed )" == "true" ]]; then
+      echo "Lid is closed again, not turning on inbuilt display"
+      return 0
+    fi
+    swaymsg output "$INBUILT_DISPLAY" enable dpms on
+    case "$( inbuilt_display_state )" in
+      "on")
+        echo "Inbuilt display is on"
+        return 0
+        ;;
+      "missing")
+        echo "Inbuilt display $INBUILT_DISPLAY is not connected"
+        return 0
+        ;;
+    esac
+    (( SECONDS < DEADLINE )) || break
+    echo "Inbuilt display is not on yet, trying again"
+    sleep 0.5
+  done
+  exit_with_error "Inbuilt display did not turn on within $SWAY_RETRY_SECONDS seconds"
+}
+
 handle_clamshell() {
   if [[ "$ACTION_TYPE" == "LID_CLOSE" ]]; then
     echo "clamshell mode: Turning off inbuilt display for lid close"
     swaymsg output "$INBUILT_DISPLAY" disable
   elif [[ "$ACTION_TYPE" == "LID_OPEN" ]]; then
     echo "clamshell mode: Turning on inbuilt display for lid open"
-    swaymsg output "$INBUILT_DISPLAY" enable
+    enable_inbuilt_display
   else
     exit_with_error "clamshell mode: Unhandled ACTION_TYPE - $ACTION_TYPE"
   fi
@@ -308,14 +369,20 @@ if [[ "$ACTION_TYPE" == "LID_CLOSE" ]] && lid_close_in_progress; then
   exit 0
 fi
 
+if ! OUTPUTS=$( get_outputs ); then
+  # The lid close action still runs, so that the system suspends
+  [[ "$ACTION_TYPE" == "LID_CLOSE" ]] || exit_with_error "No response from sway"
+  echo "No response from sway"
+fi
+
 # The inbuilt display is the first output on a laptop panel connector: eDP,
 # LVDS (older laptops) or DSI (tablets and some small laptops). With none of
 # them, it is empty, not jq's "null", so that the lid close action still runs.
-DEFAULT_INBUILT_DISPLAY=$( swaymsg -t get_outputs --raw | jq -r '[ .[] | select(.name | test("^(eDP|LVDS|DSI)")).name ] | .[0] // empty' )
+DEFAULT_INBUILT_DISPLAY=$( jq -r '[ .[] | select(.name | test("^(eDP|LVDS|DSI)")).name ] | .[0] // empty' <<< "$OUTPUTS" )
 INBUILT_DISPLAY=$( trawlcat wm.clamshell.display "$DEFAULT_INBUILT_DISPLAY" )
 # wm.clamshell.display may name an output that is not connected
-INBUILT_DISPLAY_CONNECTED=$( swaymsg -t get_outputs --raw | jq --arg name "$INBUILT_DISPLAY" 'any(.[]; .name == $name)' )
-DISPLAY_COUNT=$( swaymsg -t get_outputs --raw | jq 'length')
+INBUILT_DISPLAY_CONNECTED=$( jq --arg name "$INBUILT_DISPLAY" 'any(.[]; .name == $name)' <<< "$OUTPUTS" )
+DISPLAY_COUNT=$( jq 'length' <<< "$OUTPUTS" )
 CLAMSHELL_ENABLED=$( clamshell_enabled )
 DOCKED="false"
 
@@ -341,7 +408,7 @@ if [[ "$ACTION_TYPE" == "LID_OPEN" ]]; then
     exit 0
   fi
   echo "Turning on inbuilt display for lid open"
-  exec swaymsg output "$INBUILT_DISPLAY" enable
+  enable_inbuilt_display
 elif [[ "$ACTION_TYPE" == "LID_CLOSE" ]]; then
   if INHIBITOR_WHO=$( lid_switch_inhibitor ); then
     echo "Lid switch inhibited by $INHIBITOR_WHO, ignoring lid close"
