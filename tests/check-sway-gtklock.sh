@@ -13,10 +13,10 @@ status=0
 
 # The gtklock config reader: $GTKLOCK_CONFIG_VALUE, else the one debian/rules
 # builds. A packaging that runs this check without building
-# src/gtklock-pam-conversation (Fedora's builds only the scripts) gets one
-# compiled here from the same source. Without a C compiler and GLib to do
-# that, the check is skipped rather than failed.
-CONFIG_VALUE=${GTKLOCK_CONFIG_VALUE:-debian/build-gtklock-pam-conversation/gtklock-config-value}
+# src/gtklock-modules (Fedora's builds only the scripts) gets one compiled
+# here from the same source. Without a C compiler and GLib to do that, the
+# check is skipped rather than failed.
+CONFIG_VALUE=${GTKLOCK_CONFIG_VALUE:-debian/build-gtklock-modules/gtklock-config-value}
 if [ ! -x "$CONFIG_VALUE" ]; then
     if [ -n "${GTKLOCK_CONFIG_VALUE-}" ]; then
         echo "check-sway-gtklock: no gtklock config reader at $CONFIG_VALUE" >&2
@@ -25,7 +25,7 @@ if [ ! -x "$CONFIG_VALUE" ]; then
     # shellcheck disable=SC2046 # pkg-config prints several flags
     if command -v "${CC:-cc}" > /dev/null && pkg-config --exists glib-2.0 2> /dev/null &&
         "${CC:-cc}" -o "$WORK/gtklock-config-value" -DGTKLOCK_MODULE_DIR='"/usr/lib/gtklock"' \
-            src/gtklock-pam-conversation/gtklock-config-value.c $(pkg-config --cflags --libs glib-2.0); then
+            src/gtklock-modules/gtklock-config-value.c $(pkg-config --cflags --libs glib-2.0); then
         CONFIG_VALUE=$WORK/gtklock-config-value
     else
         echo "check-sway-gtklock: SKIP: no gtklock config reader at $CONFIG_VALUE, and no C compiler with GLib to build one" >&2
@@ -46,35 +46,46 @@ STUB
 
 # gtklock: log each argument on its own line, then a separator, copy the
 # stylesheet it gets to $STUB_LOG.css, and end with exit status $STUB_EXIT
-# (0 when unset). Given the PAM conversation module (a
-# pam-conversation-module.so) when $STUB_ACCEPT isn't set, it refuses it,
-# as gtklock refuses a module built for another version: it logs "refused"
-# after the arguments and ends with exit status 1. With --help, as when regolith-sway-gtklock asks whether
-# gtklock accepts the module, it only adds a line to $STUB_LOG.probes, and
-# accepts the module when $STUB_ACCEPT is set (or ends with exit status
-# $STUB_HELP_EXIT, when set). With $STUB_WAIT set, it creates that file and
-# stays, as a lock does, until SIGTERM, which it logs. --version prints
-# gtklock's version, $STUB_VERSION (gtklock v4.0.0 when unset).
+# (0 when unset). Given one of Regolith's modules (a
+# pam-conversation-module.so or a keyboard-layout-module.so) when
+# $STUB_ACCEPT isn't set, it refuses it, as gtklock refuses a module built
+# for another version: it logs "refused" after the arguments and ends with
+# exit status 1. $STUB_REFUSE, when set, names the modules it refuses
+# instead. With --help, as when regolith-sway-gtklock asks whether gtklock
+# accepts the modules, it only adds a line to $STUB_LOG.probes, and answers
+# as it would lock (or ends with exit status $STUB_HELP_EXIT, when set).
+# With $STUB_WAIT set, it creates that file and stays, as a lock does, until
+# SIGTERM, which it logs. --version prints gtklock's version, $STUB_VERSION
+# (gtklock v4.0.0 when unset).
 cat > "$WORK/bin/gtklock" <<'STUB'
 #!/bin/sh
 if [ "$*" = --version ]; then
     printf '%s\n' "${STUB_VERSION-gtklock v4.0.0}"
     exit
 fi
+refuse=${STUB_REFUSE-pam-conversation-module.so keyboard-layout-module.so}
+[ -z "${STUB_ACCEPT-}" ] || refuse=
+# refuses <argument>...: whether the arguments name a module it refuses
+refuses() {
+    for arg in "$@"; do
+        for name in $refuse; do
+            case $arg in */"$name") return 0 ;; esac
+        done
+    done
+    return 1
+}
 for arg in "$@"; do
     if [ "$arg" = --help ]; then
         echo probe >> "$STUB_LOG.probes"
         [ -z "${STUB_HELP_EXIT-}" ] || exit "$STUB_HELP_EXIT"
-        [ -n "${STUB_ACCEPT-}" ]; exit
+        if refuses "$@"; then exit 1; fi
+        exit 0
     fi
 done
 for arg in "$@"; do printf '[%s]\n' "$arg"; done >> "$STUB_LOG"
-if [ -z "${STUB_ACCEPT-}" ]; then
-    for arg in "$@"; do
-        case $arg in
-            */pam-conversation-module.so) echo refused >> "$STUB_LOG"; exit 1 ;;
-        esac
-    done
+if refuses "$@"; then
+    echo refused >> "$STUB_LOG"
+    exit 1
 fi
 echo -- >> "$STUB_LOG"
 while [ "$#" -ge 2 ]; do
@@ -178,8 +189,8 @@ CSS=$WORK/run/regolith-sway-gtklock.css
 # installed)
 ln -s "$SCRIPTS/regolith-sway-clamshell" "$WORK/no-gtklock/"
 # regolith-sway-gtklock as installed, with the files it ships next to it:
-# the config reader and, in the checks of the PAM conversation module, the
-# module
+# the config reader and, in the checks of Regolith's gtklock modules, the
+# modules
 mkdir -p "$WORK/prefix/bin" "$WORK/prefix/lib/regolith/gtklock"
 cp "$SCRIPTS/regolith-sway-gtklock" "$SCRIPTS/regolith-wm-colour.sh" "$WORK/prefix/bin/"
 cp "$CONFIG_VALUE" "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value"
@@ -559,6 +570,77 @@ unset STUB_ACCEPT
 rm "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so"
 run "$LOCK -d"
 expect "no conversation module: locks with gtklock's own check" '[-d]' --
+
+# The keyboard layout indicator, as installed next to the script: given to
+# gtklock as the conversation module is, alone or after it, each of them
+# once
+: > "$WORK/prefix/lib/regolith/gtklock/keyboard-layout-module.so"
+LAYOUT=$WORK/prefix/bin/../lib/regolith/gtklock/keyboard-layout-module.so
+export STUB_ACCEPT=1
+run "$LOCK -d"
+expect 'layout module: given to gtklock' '[-m]' "[$LAYOUT]" '[-d]' --
+expect_probes 'layout module: gtklock not asked first, which would hold up the lock' 0
+expect_stderr 'layout module: no warning' ''
+: > "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so"
+run "$LOCK -d"
+expect 'both modules: given to gtklock' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" '[-d]' --
+expect_probes 'both modules: gtklock not asked first' 0
+expect_stderr 'both modules: no warning' ''
+mkdir -p "$WORK/home/.config/gtklock"
+printf '[main]\nmodules=%s;powerbar-module.so;pam-conversation-module.so;%s\n' \
+    "$WORK/prefix/lib/regolith/gtklock/keyboard-layout-module.so" "$MODULE" > "$WORK/home/.config/gtklock/config.ini"
+run "$LOCK"
+expect "both modules: loaded once each, with the user's modules" '[-m]' '[powerbar-module.so]' \
+    '[-m]' '[pam-conversation-module.so]' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" --
+run "STUB_EXIT=1 $LOCK -d"
+expect 'both modules: exit status 1, both accepted: gtklock not run again' '[-m]' '[powerbar-module.so]' \
+    '[-m]' '[pam-conversation-module.so]' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" '[-d]' --
+expect_probes 'both modules: exit status 1: gtklock asked once, about both' 1
+expect_stderr 'both modules: exit status 1, both accepted: the exit status, no warning' 'exit status 1'
+unset STUB_ACCEPT
+# gtklock refuses one of them: it locks with the other, and with the user's
+# modules
+run "STUB_REFUSE=keyboard-layout-module.so $LOCK -d"
+expect 'layout module refused: locks with the conversation module' '[-m]' '[powerbar-module.so]' \
+    '[-m]' '[pam-conversation-module.so]' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" '[-d]' refused \
+    '[-m]' '[powerbar-module.so]' '[-m]' '[pam-conversation-module.so]' '[-m]' "[$MODULE]" '[-d]' --
+expect_probes 'layout module refused: gtklock asked about both, then about each' 3
+expect_stderr 'layout module refused: warning' \
+    "regolith-sway-gtklock: gtklock can't load $LAYOUT (probe exit status 1): the keyboard layout isn't shown"
+rm -r "$WORK/home/.config/gtklock"
+run "STUB_REFUSE=pam-conversation-module.so $LOCK -d"
+expect 'conversation module refused: locks with the layout module' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" \
+    '[-d]' refused '[-m]' "[$LAYOUT]" '[-d]' --
+expect_stderr 'conversation module refused: warning' \
+    "regolith-sway-gtklock: gtklock can't load $MODULE (probe exit status 1): the lock screen uses gtklock's own password check"
+run "$LOCK -d"
+expect 'both modules refused: locks without them' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" '[-d]' refused '[-d]' --
+expect_probes 'both modules refused: gtklock asked about both, then about each' 3
+expect_stderr 'both modules refused: a warning for each' \
+    "regolith-sway-gtklock: gtklock can't load $MODULE (probe exit status 1): the lock screen uses gtklock's own password check
+regolith-sway-gtklock: gtklock can't load $LAYOUT (probe exit status 1): the keyboard layout isn't shown"
+# No answer about both is no refusal, and no reason to wait for more
+run "STUB_HELP_EXIT=124 $LOCK -d"
+expect 'both modules, probe timed out: gtklock not run again' '[-m]' "[$MODULE]" '[-m]' "[$LAYOUT]" '[-d]' refused
+expect_probes 'both modules, probe timed out: gtklock asked once' 1
+expect_warning 'both modules, probe timed out: warning' \
+    "whether it can load $MODULE $LAYOUT is unknown (probe exit status 124, timed out)"
+expect_warning "both modules, probe timed out: gtklock's exit status" 'exit status 1'
+# gtklock of another major version: neither is given
+run "STUB_VERSION='gtklock v2.2.3' $LOCK -d"
+expect 'both modules, gtklock 2: locks without them' '[-d]' --
+expect_probes 'both modules, gtklock 2: gtklock not asked' 0
+expect_stderr 'both modules, gtklock 2: a warning for each' \
+    "regolith-sway-gtklock: $MODULE is built for gtklock 4, not v2.2.3: the lock screen uses gtklock's own password check
+regolith-sway-gtklock: $LAYOUT is built for gtklock 4, not v2.2.3: the keyboard layout isn't shown"
+mv "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value" "$WORK/config-value"
+run "$LOCK -d"
+expect 'both modules, no config reader: locks without them' '[-d]' --
+expect_warning 'both modules, no config reader: warning for the layout module' \
+    "gtklock-config-value is missing: the keyboard layout isn't shown"
+mv "$WORK/config-value" "$WORK/prefix/lib/regolith/gtklock/gtklock-config-value"
+rm "$WORK/prefix/lib/regolith/gtklock/pam-conversation-module.so" \
+    "$WORK/prefix/lib/regolith/gtklock/keyboard-layout-module.so"
 
 # Lid close, one display, on AC: lock, and lock before suspending
 run 'regolith-sway-clamshell LID_CLOSE' 'wm.lidclose.action.power: LOCK' \

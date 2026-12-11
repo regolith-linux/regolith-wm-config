@@ -21,8 +21,8 @@
 // With --module-dir it prints, followed by a NUL byte, the directory where
 // gtklock looks up a module named without a path (its LIBDIR/gtklock, for
 // the libdir this is built for). With --module-major-version it prints,
-// followed by a NUL byte, the major version of gtklock the PAM conversation
-// module is built for (see gtklock-module-version.h).
+// followed by a NUL byte, the major version of gtklock the modules built
+// here are for (see gtklock-module-version.h).
 //
 // Exit status: 0 when gtklock gets a value for the key, 1 when it gets
 // none, 2 on a usage error.
