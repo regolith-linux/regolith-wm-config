@@ -225,6 +225,44 @@ expect 'avizo: Bluetooth off, text without a bar' 'set BluetoothAirplaneMode=tru
 set_state '{"Type": 2, "Percentage": 50.0, "IconName": "battery-good-symbolic"}'
 run battery
 expect 'avizo: battery level as the bar' 'avizo [--image-opacity=0] [--progress=0.5]'
+
+# Something else owns org.gnome.Shell without ShowOSD: regolith-powerd does in
+# the sway session (monitor labels, the end-session dialog). avizo shows the
+# press, and that owner is not reported as a failing OSD.
+cat > "$WORK/partial-shell.py" <<'PY'
+from gi.repository import Gio, GLib
+NODE = Gio.DBusNodeInfo.new_for_xml("""<node>
+<interface name="org.gnome.Shell">
+  <method name="ShowMonitorLabels"><arg type="a{sv}" direction="in"/></method>
+  <method name="HideMonitorLabels"/>
+</interface>
+</node>""")
+
+def call(conn, sender, path, iface, method, params, invocation):
+    invocation.return_value(None)
+
+def bus_acquired(conn, name):
+    register = getattr(conn, "register_object_with_closures2", conn.register_object)
+    register("/org/gnome/Shell", NODE.interfaces[0], call, None, None)
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.gnome.Shell", 0, bus_acquired, None, None)
+GLib.MainLoop().run()
+PY
+python3 "$WORK/partial-shell.py" &
+shell=$!
+gdbus wait --session --timeout 10 org.gnome.Shell
+run battery
+expect 'org.gnome.Shell without ShowOSD: avizo' 'avizo [--image-opacity=0] [--progress=0.5]'
+if grep -q "OSD failed" "$WORK/err"; then
+    echo "FAIL org.gnome.Shell without ShowOSD: not reported as a failing OSD, got:" >&2
+    sed 's/^/       /' "$WORK/err" >&2
+    status=1
+else
+    echo "ok   org.gnome.Shell without ShowOSD: not reported as a failing OSD"
+fi
+kill $shell
+wait $shell 2>/dev/null || true
+
 touch "$WORK/avizo-fails"
 run battery
 expect 'avizo fails: notification instead' 'avizo [--image-opacity=0] [--progress=0.5]' \

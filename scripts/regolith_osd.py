@@ -41,6 +41,9 @@ PROG = "regolith-osd"
 
 DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
 SHELL = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell")
+# What ShowOSD answers when org.gnome.Shell's owner doesn't implement it
+NO_OSD = (Gio.DBusError.UNKNOWN_METHOD, Gio.DBusError.UNKNOWN_INTERFACE,
+          Gio.DBusError.UNKNOWN_OBJECT)
 INTERFACE_SCHEMA = "org.gnome.desktop.interface"
 
 AVIZO_CLIENT = "avizo-client"
@@ -99,7 +102,10 @@ def show_shell(icon, label, level):
                       None, Gio.DBusCallFlags.NO_AUTO_START, CALL_TIMEOUT,
                       None)
     except GLib.Error as error:
-        log(f"the desktop's OSD failed: {error.message}")
+        # Another service can own the name without the OSD: regolith-powerd
+        # does in the sway session. That is no desktop OSD, not a failing one.
+        if not any(error.matches(Gio.DBusError.quark(), code) for code in NO_OSD):
+            log(f"the desktop's OSD failed: {error.message}")
         return False
     return True
 
