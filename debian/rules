@@ -45,6 +45,7 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-compositor-stop-replaced.sh
 	bash tests/check-sway-clamshell-power.sh
 	bash tests/check-next-workspace.sh
+	bash tests/check-terminal-alt.sh
 	bash tests/check-screen-record.sh
 	bash tests/check-positional-bindings.sh
 endif
