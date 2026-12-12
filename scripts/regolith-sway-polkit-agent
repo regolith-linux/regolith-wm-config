@@ -1,19 +1,62 @@
 #!/bin/sh
-# Start the MATE polkit authentication agent for the sway session.
+# Start the MATE polkit authentication agent for the sway session, and start
+# it again when it crashes.
 #
-# Its location differs between distributions: Debian and Ubuntu's
-# mate-polkit-bin add a mate-polkit command; the agent itself is in
-# /usr/libexec (Debian 12 and later, Ubuntu 24.04 and later, Fedora) or in
+# Its location differs between distributions: the agent is in /usr/libexec
+# (Debian 12 and later, Ubuntu 24.04 and later, Fedora) or in
 # /usr/lib/<triplet>/polkit-mate (Ubuntu 22.04 and Mint 21). The first one
-# found is started; arguments are passed on.
-if command -v mate-polkit > /dev/null 2>&1; then
-  exec mate-polkit "$@"
-fi
-for agent in /usr/libexec/polkit-mate-authentication-agent-1 \
-             /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do
-  if [ -x "$agent" ]; then
-    exec "$agent" "$@"
+# found is started; arguments are passed on. Debian and Ubuntu's
+# mate-polkit-bin also add a mate-polkit command, but it starts the agent in
+# the background and returns at once, so the agent can't be watched through it.
+# It is only used when the agent is in neither place.
+#
+# In the X11 session the agent is gnome-flashback's, a systemd unit with
+# Restart=on-failure. sway starts this script once, so it does the same: when
+# the agent exits with an error or is killed by a signal other than SIGHUP,
+# SIGINT, SIGPIPE or SIGTERM (which systemd counts as clean too), it is started
+# again, as long as sway still answers. Like systemd's default start limit, it
+# gives up after 5 starts within 10 seconds.
+agent=
+for candidate in /usr/libexec/polkit-mate-authentication-agent-1 \
+                 /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do
+  if [ -x "$candidate" ]; then
+    agent=$candidate
+    break
   fi
 done
-echo "regolith-sway-polkit-agent: the MATE polkit agent is not installed" >&2
-exit 1
+if [ -z "$agent" ] && command -v mate-polkit > /dev/null 2>&1; then
+  agent=mate-polkit
+fi
+if [ -z "$agent" ]; then
+  echo "regolith-sway-polkit-agent: the MATE polkit agent is not installed" >&2
+  exit 1
+fi
+
+starts=
+while :; do
+  "$agent" "$@"
+  status=$?
+  case $status in
+    0 | 129 | 130 | 141 | 143) exit "$status" ;;
+  esac
+  # Without sway (it exited, or this runs outside it) the agent has nothing to
+  # serve, and would only fail again.
+  if [ -z "${SWAYSOCK-}" ] || ! swaymsg -t get_version > /dev/null 2>&1; then
+    exit "$status"
+  fi
+  now=$(date +%s)
+  recent=$now
+  failures=1
+  for start in $starts; do
+    if [ $((now - start)) -lt 10 ]; then
+      recent="$recent $start"
+      failures=$((failures + 1))
+    fi
+  done
+  starts=$recent
+  if [ "$failures" -ge 5 ]; then
+    echo "regolith-sway-polkit-agent: the agent failed 5 times within 10 seconds (last status $status); not starting it again" >&2
+    exit "$status"
+  fi
+  echo "regolith-sway-polkit-agent: the agent stopped with status $status; starting it again" >&2
+done

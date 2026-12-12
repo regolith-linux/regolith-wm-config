@@ -2,7 +2,8 @@
 # Check that both polkit partials start regolith-sway-polkit-agent, that both
 # polkit packages ship it, and which agent it starts for each distribution's
 # layout. The agent paths are moved under a scratch folder in a copy of the
-# script. Run from the top of the source tree (debian/rules runs it at build
+# script. Then, with stubs for the agent and swaymsg, when the script starts
+# the agent again and when it doesn't. Run from the top of the source tree (debian/rules runs it at build
 # time).
 set -eu
 
@@ -73,7 +74,13 @@ MISSING="regolith-sway-polkit-agent: the MATE polkit agent is not installed"
 
 mkdir -p "$WORK/bin"
 stub "$SHIM" "$LIBEXEC"
-expect "Debian and Ubuntu (mate-polkit on PATH): mate-polkit, with the arguments" \
+expect "Debian and Ubuntu (agent in /usr/libexec, mate-polkit on PATH): the agent itself, with the arguments" \
+    0 "$LIBEXEC --one two words"
+stub "$SHIM" "$TRIPLET"
+expect "Ubuntu 22.04 (agent under /usr/lib/<triplet>, mate-polkit on PATH): the agent itself" \
+    0 "$TRIPLET --one two words"
+stub "$SHIM"
+expect "agent in neither place, mate-polkit on PATH: mate-polkit" \
     0 "$SHIM --one two words"
 stub "$LIBEXEC"
 expect "Fedora (agent in /usr/libexec only): that agent, with the arguments" \
@@ -99,5 +106,83 @@ if [ "$rc" = 1 ] && [ "$(cat "$WORK/err")" = "$MISSING" ]; then
 else
     fail "no agent installed: expected status 1 and \"$MISSING\", got $rc and \"$(cat "$WORK/err")\""
 fi
+
+# -- starting the agent again
+#
+# The stub agent, in /usr/libexec of the copy, records each start with its
+# arguments, then does what MODE says. swaymsg is a stub that exits with
+# SWAYMSG_STATUS. With a date stub, each call returns a time DATE_STEP
+# seconds after the one before.
+
+ulimit -c 0
+STARTS=$WORK/starts
+rm -rf "${WORK:?}/bin"
+mkdir -p "$WORK/bin"
+mkdir -p "${LIBEXEC%/*}"
+cat > "$LIBEXEC" << 'EOF'
+#!/bin/sh
+echo "$*" >> "$STARTS"
+n=$(wc -l < "$STARTS")
+case $MODE in
+  crash) kill -SEGV $$ ;;
+  crash-twice) [ "$n" -gt 2 ] || kill -SEGV $$ ;;
+  crash-until-8) [ "$n" -ge 8 ] || kill -SEGV $$ ;;
+  fail) exit 1 ;;
+  signal-*) kill -"${MODE#signal-}" $$ ;;
+esac
+exit 0
+EOF
+cat > "$WORK/bin/swaymsg" << 'EOF'
+#!/bin/sh
+exit "$SWAYMSG_STATUS"
+EOF
+cat > "$WORK/date" << 'EOF'
+#!/bin/sh
+n=$(cat "$NOW" 2> /dev/null || echo 1000)
+echo $((n + DATE_STEP)) | tee "$NOW"
+EOF
+chmod +x "$LIBEXEC" "$WORK/bin/swaymsg" "$WORK/date"
+
+# supervise NAME MODE SWAYMSG_STATUS STATUS STARTS [DATE_STEP]
+supervise() {
+    local rc=0 lines
+    rm -f "$STARTS" "$WORK/now" "$WORK/bin/date"
+    if [ -n "${6-}" ]; then
+        cp "$WORK/date" "$WORK/bin/date"
+    fi
+    STARTS=$STARTS MODE=$2 SWAYMSG_STATUS=$3 SWAYSOCK=${SOCK-/run/sway-ipc.sock} \
+        NOW=$WORK/now DATE_STEP=${6-0} \
+        PATH=$WORK/bin:/usr/bin:/bin timeout 20 /bin/sh "$WORK/agent" --one "two words" \
+        > /dev/null 2> "$WORK/err" || rc=$?
+    lines=$(wc -l < "$STARTS" 2> /dev/null || echo 0)
+    if [ "$rc" = "$4" ] && [ "$lines" = "$5" ] && [ "$(sort -u "$STARTS")" = "--one two words" ]; then
+        pass "$1"
+    else
+        fail "$1: expected status $4 after $5 starts with the arguments, got status $rc after $lines: $(sort -u "$STARTS" 2> /dev/null) $(cat "$WORK/err")"
+    fi
+}
+
+supervise "a crashing agent is started again, with the same arguments" crash-twice 0 0 3
+if [ "$(grep -c 'stopped with status 139; starting it again' "$WORK/err")" = 2 ]; then
+    pass "each restart is reported on stderr"
+else
+    fail "expected two restart lines on stderr, got: $(cat "$WORK/err")"
+fi
+supervise "an agent that keeps crashing is given up after 5 starts within 10 seconds" crash 0 139 5
+if grep -q 'failed 5 times within 10 seconds (last status 139); not starting it again' "$WORK/err"; then
+    pass "giving up is reported on stderr"
+else
+    fail "expected the give-up line on stderr, got: $(cat "$WORK/err")"
+fi
+supervise "an agent that keeps exiting with an error is given up after 5 starts" fail 0 1 5
+supervise "crashes more than 10 seconds apart are not counted together" crash-until-8 0 0 8 11
+supervise "crashes 2 seconds apart are" crash-until-8 0 139 5 2
+for signal in HUP INT PIPE TERM; do
+    case $signal in HUP) code=129 ;; INT) code=130 ;; PIPE) code=141 ;; TERM) code=143 ;; esac
+    supervise "an agent stopped with SIG$signal is not started again" "signal-$signal" 0 "$code" 1
+done
+supervise "an agent killed with SIGKILL is started again" signal-KILL 0 137 5
+supervise "no restart once sway no longer answers" crash 1 139 1
+SOCK='' supervise "no restart outside sway (SWAYSOCK unset)" crash 0 139 1
 
 exit $status
