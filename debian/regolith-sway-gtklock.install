@@ -1,2 +1,5 @@
 usr/share/regolith/sway/config.d/42_gtklock
 scripts/regolith-sway-gtklock     usr/bin
+usr/lib/regolith/gtklock/pam-conversation-module.so
+usr/lib/regolith/gtklock/keyboard-layout-module.so
+usr/lib/regolith/gtklock/gtklock-config-value

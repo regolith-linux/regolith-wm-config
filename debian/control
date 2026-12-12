@@ -3,10 +3,20 @@ Section: x11
 Priority: optional
 Maintainer: Ken Gilmer <kgilmer@gmail.com>
 Build-Depends: debhelper (>= 11),
+  libgtk-3-dev,
+  libjson-glib-dev,
+  libpam0g-dev,
+  libwayland-dev,
+  libxkbcommon-dev,
+  libxkbregistry-dev,
+  meson,
+  ninja-build,
+  pkg-config,
   dbus-daemon <!nocheck>,
   file <!nocheck>,
   gir1.2-glib-2.0 <!nocheck>,
   jq <!nocheck>,
+  xkb-data <!nocheck>,
   libglib2.0-bin <!nocheck>,
   libxml2-utils <!nocheck>,
   python3 <!nocheck>,
@@ -360,11 +370,17 @@ Description: nm-applet integration with wm
 Package: regolith-wm-base-launchers
 Architecture: any
 Depends: ${misc:Depends},
+  gir1.2-glib-2.0,
   libgtk-3-bin,
+  libx11-6,
+  python3,
+  python3-gi,
   regolith-wm-config,
+  x11-xkb-utils,
   ${regolith:Terminal}
 Description: Terminal and Browser launcher config
- Adds keybindings for terminal and browser.
+ Adds keybindings for terminal and browser, and Ctrl+Alt+T for the terminal
+ where the desktop has no shortcut of its own on these keys.
 
 Package: regolith-wm-workspace-config
 Architecture: any
@@ -485,11 +501,17 @@ Description: Configuration for providing media key functionality
 Package: regolith-sway-gtklock
 Architecture: any
 Depends: ${misc:Depends},
+    ${shlibs:Depends},
     gtklock,
     trawlcat,
     regolith-wm-config (= ${binary:Version}),
     x11-common
 Description: Configuration for using gtklock as the default locker
+ Locks the sway session with gtklock, in the look's colours, with the PAM
+ conversation of the X11 unlock dialog: each question of the sign-in stack
+ in its own words, its messages, and the account check. With two or more
+ keyboard layouts, the unlock form shows the active one, as the X11 unlock
+ dialog does, and a click on it switches to the next.
 
 Package: regolith-sway-audio-idle-inhibit
 Architecture: all

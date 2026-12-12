@@ -139,7 +139,7 @@ put("user-common", "60_f", b"common 60_f\n")      # ... so the common one is use
 os.mkfifo(os.path.join(dirs["user-common"], "90_pipe"))
 link("user-common", "91_loop", "91_loop")
 link("user-common", "93_device", "/dev/zero")
-for name in ("20_b.dpkg-old", "20_b.bak", "#20_b#", ".20_b", "20_b.swp"):
+for name in ("20_b.dpkg-old", "20_b.rpmnew", "20_b.rpmsave", "20_b.bak", "#20_b#", ".20_b", "20_b.swp"):
     put("user-common", name, b"junk\n")
 check("user partials replace, switch off and follow the shipped ones",
       loaded(),

@@ -11,6 +11,14 @@ set_from_resource $wm.binding.terminal wm.binding.terminal Return
 set_from_resource $wm.program.terminal wm.program.terminal /usr/bin/xdg-terminal-exec
 bindsym $mod+$wm.binding.terminal exec --no-startup-id systemd-run --user --scope $wm.program.terminal
 
+## Launch // Terminal (alternate) // <Ctrl><Alt> t ##
+# The same terminal on a second key, Ctrl+Alt+T unless wm.binding.terminal_alt
+# names another combination (a whole one, without $mod) or "none". It is bound
+# by the session partials of the same name, and only where the desktop does
+# not own these keys: a terminal shortcut of its own, or a custom shortcut on
+# them in its settings (see regolith-terminal-alt).
+set_from_resource $wm.binding.terminal_alt wm.binding.terminal_alt Ctrl+Alt+t
+
 ## Launch // Browser // <><Shift> Enter ##
 set_from_resource $wm.binding.browser wm.binding.browser Shift+Return
 set_from_resource $wm.program.browser wm.program.browser gtk-launch $(xdg-settings get default-web-browser)
