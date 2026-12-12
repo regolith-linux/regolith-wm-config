@@ -1,1 +1,2 @@
 usr/share/regolith/sway/config.d/81_gsd_integrations
+scripts/regolith-sway-kanshi-reload usr/bin
