@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Make one background image per sway output, for regolith-set-swaybg.
+
+usage: regolith-swaybg-compose <dir> <placement> <primary> <secondary>
+                               <shading> <picture> <wallpaper list>
+
+sway's get_outputs reply comes on standard input. For each active output,
+an image of the output's own pixel size (its layout size times its scale) is
+written to <dir>, and a line "<output name> TAB <image>" is printed. An
+image already made for the same settings and layout is used again.
+
+<primary> and <secondary> are #rrggbb colours; <secondary> is empty, or
+<shading> is "solid", for one colour. The colours are drawn first and the
+picture over them, blended by its alpha, as the X11 session draws them.
+
+<placement> is "span", or a swaybg mode: fill, fit, center or stretch.
+  span     the colours and the picture make one canvas the size of the
+           screen rectangle (the rectangle enclosing every active output in
+           layout coordinates), with the picture scaled to fit it and
+           centred; each output shows the part of it under its own layout
+           rectangle, at its own scale;
+  others   the colours (a gradient over the output's own height or width)
+           and the picture placed on each output as swaybg places it.
+
+<wallpaper list> is a GNOME wallpaper list (<wallpapers>), or empty: the size
+whose width and height are those of the screen rectangle (span) or of the
+output's mode is used, or else the largest one.
+
+Exit status 3, with nothing written: for fill and stretch, the picture is
+opaque and covers every output, so swaybg draws the same thing on its own.
+"""
+
+import hashlib
+import json
+import math
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+import gi
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, GLib  # noqa: E402
+
+PLAIN = 3
+
+
+def half_up(value):
+    return int(math.floor(value + 0.5))
+
+
+def rgb(colour):
+    return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
+
+
+class Output:
+    def __init__(self, reply):
+        rect = reply["rect"]
+        self.name = reply["name"]
+        self.x, self.y = rect["x"], rect["y"]
+        self.width, self.height = rect["width"], rect["height"]
+        self.scale = float(reply.get("scale") or 1)
+        mode = reply.get("current_mode") or {}
+        self.mode = (mode.get("width", 0), mode.get("height", 0))
+        self.pixel_width = max(1, half_up(self.width * self.scale))
+        self.pixel_height = max(1, half_up(self.height * self.scale))
+
+
+def wallpaper_list(path):
+    """The (width, height, file) sizes of a GNOME wallpaper list."""
+    sizes = []
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return sizes
+    for size in root.iter("size"):
+        try:
+            width, height = int(size.get("width")), int(size.get("height"))
+        except (TypeError, ValueError):
+            continue
+        name = (size.text or "").strip()
+        if name:
+            sizes.append((width, height, name))
+    return sizes
+
+
+def choose(sizes, width, height):
+    """The size of exactly width x height, or else the largest one."""
+    for w, h, name in sizes:
+        if (w, h) == (width, height):
+            return name
+    largest = None
+    for w, h, name in sizes:
+        if largest is None or w * h >= largest[0]:
+            largest = (w * h, name)
+    return largest[1] if largest else ""
+
+
+pictures = {}
+
+
+def load(path):
+    if path not in pictures:
+        try:
+            # Turned upright by its EXIF orientation, as swaybg draws it
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file(path)
+            pictures[path] = pixbuf.apply_embedded_orientation() or pixbuf
+        except GLib.Error as error:
+            print("regolith-swaybg-compose: %s" % error.message, file=sys.stderr)
+            pictures[path] = None
+    return pictures[path]
+
+
+def translucent(pixbuf):
+    """Whether any pixel of the picture is not fully opaque."""
+    if not pixbuf.get_has_alpha():
+        return False
+    data = pixbuf.get_pixels()
+    stride, width = pixbuf.get_rowstride(), pixbuf.get_width()
+    channels = pixbuf.get_n_channels()
+    for row in range(pixbuf.get_height()):
+        alpha = data[row * stride + channels - 1:row * stride + width * channels:channels]
+        if alpha.strip(b"\xff"):
+            return True
+    return False
+
+
+def colours(width, height, first, second, shading, area):
+    """An RGB pixbuf of the colours. area = (x, y, total width, total height)
+    places it in a larger canvas whose gradient it is part of."""
+    ax, ay, total_width, total_height = area
+
+    def at(i, n):
+        t = i / (n - 1) if n > 1 else 0
+        t = min(1.0, max(0.0, t))
+        return bytes(half_up(a + (b - a) * t) for a, b in zip(first, second))
+
+    if second is None:
+        data = bytes(first) * (width * height)
+    elif shading == "vertical":
+        data = b"".join(at(ay + y, total_height) * width for y in range(height))
+    else:
+        row = b"".join(at(ax + x, total_width) for x in range(width))
+        data = row * height
+    pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
+    return pixbuf.copy()
+
+
+def draw(canvas, picture, x, y, width, height):
+    """Blend the picture, scaled to width x height at x, y, onto the canvas."""
+    if picture is None or width <= 0 or height <= 0:
+        return
+    left, top = max(0, half_up(x)), max(0, half_up(y))
+    right = min(canvas.get_width(), half_up(x + width))
+    bottom = min(canvas.get_height(), half_up(y + height))
+    if right <= left or bottom <= top:
+        return
+    picture.composite(canvas, left, top, right - left, bottom - top, x, y,
+                      width / picture.get_width(), height / picture.get_height(),
+                      GdkPixbuf.InterpType.BILINEAR, 255)
+
+
+def fit(width, height, area_width, area_height):
+    """The size of a width x height picture scaled to fit the area."""
+    factor = min(area_width / width, area_height / height)
+    return half_up(width * factor), half_up(height * factor)
+
+
+def place(placement, picture, pw, ph):
+    """Where swaybg's mode puts the picture on a pw x ph output."""
+    w, h = picture.get_width(), picture.get_height()
+    if placement == "stretch":
+        return 0, 0, pw, ph
+    if placement == "center":
+        return (pw - w) // 2, (ph - h) // 2, w, h
+    if placement == "fit":
+        fw, fh = fit(w, h, pw, ph)
+        return (pw - fw) // 2, (ph - fh) // 2, fw, fh
+    # fill: scaled to cover the output, centred, the rest cut off
+    factor = max(pw / w, ph / h)
+    return (pw - w * factor) / 2, (ph - h * factor) / 2, w * factor, h * factor
+
+
+def stamp(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return ""
+    return "%s %d %d" % (path, info.st_mtime_ns, info.st_size)
+
+
+def main(argv):
+    directory, placement, primary, secondary, shading, picture_path, list_path = argv[1:8]
+    first = rgb(primary)
+    second = rgb(secondary) if secondary and shading in ("vertical", "horizontal") else None
+    outputs = [Output(o) for o in json.load(sys.stdin)
+               if o.get("active") and o.get("rect", {}).get("width", 0) > 0
+               and o.get("rect", {}).get("height", 0) > 0]
+    if not outputs:
+        return 1
+
+    left = min(o.x for o in outputs)
+    top = min(o.y for o in outputs)
+    screen_width = max(o.x + o.width for o in outputs) - left
+    screen_height = max(o.y + o.height for o in outputs) - top
+
+    sizes = wallpaper_list(list_path) if list_path else []
+
+    def picture_for(output):
+        if not sizes:
+            return picture_path
+        if placement == "span":
+            return choose(sizes, screen_width, screen_height)
+        return choose(sizes, *output.mode)
+
+    chosen = {o.name: picture_for(o) for o in outputs}
+
+    if placement in ("fill", "stretch"):
+        # Covered everywhere: only transparent pixels would show the colours
+        if not any(load(p) is not None and translucent(load(p))
+                   for p in set(chosen.values()) if p):
+            return PLAIN
+
+    def spanned(path):
+        """The picture, and where it sits in the screen rectangle."""
+        picture = load(path) if path else None
+        if picture is None:
+            return None, None
+        sw, sh = fit(picture.get_width(), picture.get_height(), screen_width, screen_height)
+        return picture, ((screen_width - sw) // 2, (screen_height - sh) // 2, sw, sh)
+
+    lines = []
+    for output in outputs:
+        pw, ph = output.pixel_width, output.pixel_height
+        path = chosen[output.name]
+        key = [placement, primary, secondary if second else "", shading if second else "",
+               stamp(path) if path else "", str(pw), str(ph)]
+        if placement == "span":
+            key += [str(v) for v in (output.x - left, output.y - top, output.width,
+                                     output.height, screen_width, screen_height)]
+        name = "picture-%s.png" % hashlib.sha256("\0".join(key).encode()).hexdigest()[:24]
+        target = os.path.join(directory, name)
+        if not os.path.exists(target):
+            sx, sy = pw / output.width, ph / output.height
+            if placement == "span":
+                ox, oy = output.x - left, output.y - top
+                canvas = colours(pw, ph, first, second, shading,
+                                 (half_up(ox * sx), half_up(oy * sy),
+                                  half_up(screen_width * sx), half_up(screen_height * sy)))
+                picture, span = spanned(path)
+                if span is not None:
+                    x, y, w, h = span
+                    draw(canvas, picture, (x - ox) * sx, (y - oy) * sy, w * sx, h * sy)
+            else:
+                canvas = colours(pw, ph, first, second, shading, (0, 0, pw, ph))
+                picture = load(path) if path else None
+                if picture is not None:
+                    draw(canvas, picture, *place(placement, picture, pw, ph))
+            temporary = target + ".tmp"
+            try:
+                canvas.savev(temporary, "png", ["compression"], ["1"])
+                os.replace(temporary, target)
+            except (GLib.Error, OSError) as error:
+                message = error.message if isinstance(error, GLib.Error) else error
+                print("regolith-swaybg-compose: %s: %s" % (target, message),
+                      file=sys.stderr)
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+                return 1
+        lines.append("%s\t%s\n" % (output.name, target))
+    sys.stdout.write("".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -20,13 +20,29 @@ value=$(sed -n "s/^$1:[[:space:]]*//p" "$STUB_RESOURCES" | tail -n 1)
 if [ -n "$value" ]; then printf '%s\n' "$value"; elif [ "$#" -ge 2 ]; then printf '%s\n' "$2"; else exit 1; fi
 EOF
 
-# swaymsg -t get_outputs: print $STUB_OUTPUTS; swaymsg -t subscribe: write
-# its PID to $WORK/subscribe.pid and return once the file $STUB_SWAY_EXIT
-# exists, as when sway exits; swaymsg <command>: log it
+# swaymsg -t get_outputs: print the file $STUB_OUTPUTS_FILE, if set, or else
+# $STUB_OUTPUTS; swaymsg -t subscribe -m: write its PID to
+# $WORK/events.pid and print an event each time the file $WORK/event appears,
+# until the file $STUB_SWAY_EXIT exists, as when sway exits; swaymsg -t
+# subscribe: write its PID to $WORK/subscribe.pid and return once
+# $STUB_SWAY_EXIT exists; swaymsg <command>: log it
 cat > "$WORK/bin/swaymsg" <<'EOF'
 #!/bin/sh
 if [ "$1" = -t ] && [ "$2" = get_outputs ]; then
-    printf '%s\n' "$STUB_OUTPUTS"
+    if [ -n "${STUB_OUTPUTS_FILE-}" ]; then
+        cat "$STUB_OUTPUTS_FILE"
+    else
+        printf '%s\n' "$STUB_OUTPUTS"
+    fi
+elif [ "$1" = -t ] && [ "$2" = subscribe ] && [ "$3" = -m ]; then
+    echo $$ > "$WORK/events.pid"
+    while [ ! -e "$STUB_SWAY_EXIT" ]; do
+        if [ -e "$WORK/event" ]; then
+            rm -f "$WORK/event"
+            echo '{ "change": "unspecified" }'
+        fi
+        sleep 0.05
+    done
 elif [ "$1" = -t ] && [ "$2" = subscribe ]; then
     echo $$ > "$WORK/subscribe.pid"
     while [ ! -e "$STUB_SWAY_EXIT" ]; do sleep 0.05; done
@@ -417,5 +433,192 @@ check '--follow-style: which ends with that sway' wait_for 3 ended "$watcher"
 check '--follow-style: no gsettings monitor left' wait_for 2 dead "$STUB_MONITOR_HOLD"
 unset STUB_MONITOR_HOLD
 : > "$STUB_GSETTINGS"
+
+# png <file> <width> <height> <#rrggbb or #rrggbbaa>: write a picture of one
+# colour
+png() {
+    python3 - "$@" <<'EOF'
+import struct, sys, zlib
+path, width, height, colour = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+pixel = bytes.fromhex(colour[1:])
+
+def chunk(tag, body):
+    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+with open(path, "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n")
+    f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6 if len(pixel) == 4 else 2, 0, 0, 0)))
+    f.write(chunk(b"IDAT", zlib.compress((b"\0" + pixel * width) * height)))
+    f.write(chunk(b"IEND", b""))
+EOF
+}
+
+# expect_image <description> <output> <size=WxH | x,y=#rrggbb>...: the image
+# the script last set for the output has this size and these pixels
+# (negative coordinates count from the right or bottom edge)
+expect_image() {
+    local desc=$1 file
+    file=$(sed -n "s/^output \"$2\" background \(.*\) fill .*/\1/p" "$STUB_LOG" | tail -n 1)
+    shift 2
+    if [ -n "$file" ] && python3 - "$file" "$@" <<'EOF'
+import sys
+
+import gi
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf  # noqa: E402
+
+pixbuf = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+w, h = pixbuf.get_width(), pixbuf.get_height()
+data, stride, n = pixbuf.get_pixels(), pixbuf.get_rowstride(), pixbuf.get_n_channels()
+ok = True
+for spec in sys.argv[2:]:
+    xy, want = spec.split("=")
+    if xy == "size":
+        got = "%dx%d" % (w, h)
+    else:
+        x, y = (int(v) % (w if i == 0 else h) for i, v in enumerate(xy.split(",")))
+        o = y * stride + x * n
+        got = "#%02x%02x%02x" % tuple(data[o:o + 3])
+    if got != want:
+        print("       %s: %s, expected %s" % (xy, got, want), file=sys.stderr)
+        ok = False
+sys.exit(0 if ok else 1)
+EOF
+    then
+        echo "ok   $desc"
+    else
+        echo "FAIL $desc: ${file:-no image} in:" >&2
+        sed 's/^/       /' "$STUB_LOG" >&2
+        status=1
+    fi
+}
+
+# Several outputs, drawn as the X11 session draws its one screen. With
+# TWO_OUTPUTS the screen is 94x40: Virtual-1 at x 0 to 64, HDMI-A-1 at x 64
+# to 94 at scale 2 (60x40 pixels). A 20x10 picture spanned over it is 80x40,
+# at x 7 to 87.
+png "$WORK/wide.png" 20 10 '#00ff00'
+png "$WORK/clear.png" 2 2 '#00ff0000'
+STUB_OUTPUTS=$TWO_OUTPUTS run "regolith.wallpaper.file: $WORK/wide.png" \
+    'regolith.wallpaper.options: spanned' 'regolith.wallpaper.color.primary: red' \
+    'regolith.wallpaper.color.secondary: #0000ff' 'regolith.wallpaper.color.shading.type: horizontal'
+expect 'spanned: outputs connected later get the colour' 'output * background #ff0000 solid_color'
+expect_image 'spanned: first output, one gradient across the screen, then the picture' Virtual-1 \
+    size=64x40 0,0=#ff0000 6,20=#ef0010 7,20=#00ff00 -1,20=#00ff00
+expect_image 'spanned: second output at its scale, the picture, then the gradient' HDMI-A-1 \
+    size=60x40 0,20=#00ff00 45,20=#00ff00 50,20=#0c00f3 -1,20=#0000ff
+if grep -q DP-1 "$STUB_LOG"; then
+    echo "FAIL spanned: inactive output skipped" >&2; status=1
+else
+    echo "ok   spanned: inactive output skipped"
+fi
+run "regolith.wallpaper.file: $WORK/wide.png" 'regolith.wallpaper.options: spanned' \
+    'regolith.wallpaper.color.primary: red'
+expect_image 'spanned, one output: drawn as scaled' Virtual-1 \
+    size=64x40 0,3=#ff0000 0,4=#00ff00 32,20=#00ff00 0,35=#00ff00 0,36=#ff0000
+images=("$WORK"/run/regolith-swaybg/picture-*.png)
+if [ "${#images[@]}" = 1 ]; then
+    echo "ok   images of earlier draws are removed"
+else
+    echo "FAIL images of earlier draws are removed: ${images[*]}" >&2; status=1
+fi
+run "regolith.wallpaper.file: $WORK/wide.png" 'regolith.wallpaper.options: spanned' \
+    'regolith.wallpaper.mode: fill' 'regolith.wallpaper.color.primary: red'
+expect 'spanned, mode set: the mode wins' "output * background $WORK/wide.png fill #ff0000"
+
+# A wallpaper list spanned: the size of the screen
+png "$WORK/span-small.png" 64 40 '#ffff00'
+png "$WORK/span-exact.png" 94 40 '#0000ff'
+png "$WORK/span-large.png" 200 200 '#00ff00'
+cat > "$WORK/span.xml" <<EOF
+<?xml version="1.0"?>
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>Test</name>
+    <size width="64" height="40">$WORK/span-small.png</size>
+    <size width="94" height="40">$WORK/span-exact.png</size>
+    <size width="200" height="200">$WORK/span-large.png</size>
+  </wallpaper>
+</wallpapers>
+EOF
+STUB_OUTPUTS=$TWO_OUTPUTS run "regolith.wallpaper.file: $WORK/span.xml" \
+    'regolith.wallpaper.options: spanned' 'regolith.wallpaper.color.primary: red'
+expect_image 'spanned list, two outputs: the size of the screen' HDMI-A-1 0,0=#0000ff -1,-1=#0000ff
+run "regolith.wallpaper.file: $WORK/span.xml" 'regolith.wallpaper.options: spanned' \
+    'regolith.wallpaper.color.primary: red'
+expect_image 'spanned list, one output: the size of that output' Virtual-1 0,0=#ffff00 -1,-1=#ffff00
+
+# A gradient behind a picture that leaves the outputs uncovered: each output's own
+STUB_OUTPUTS=$TWO_OUTPUTS run "regolith.wallpaper.file: $WORK/wide.png" \
+    'regolith.wallpaper.options: scaled' 'regolith.wallpaper.color.primary: red' \
+    'regolith.wallpaper.color.secondary: #0000ff' 'regolith.wallpaper.color.shading.type: vertical'
+expect_image 'scaled over a gradient: first output' Virtual-1 \
+    size=64x40 0,0=#ff0000 0,3=#eb0014 32,20=#00ff00 0,-1=#0000ff
+expect_image 'scaled over a gradient: second output, its own gradient' HDMI-A-1 \
+    size=60x40 0,0=#ff0000 0,4=#e5001a 30,20=#00ff00 0,-1=#0000ff
+# Transparent pixels: swaybg draws them over one colour, the gradient shows
+# through them
+run "regolith.wallpaper.file: $WORK/clear.png" 'regolith.wallpaper.color.primary: red'
+expect 'transparent picture over one colour: drawn by swaybg' "output * background $WORK/clear.png fill #ff0000"
+run "regolith.wallpaper.file: $WORK/clear.png" 'regolith.wallpaper.color.primary: red' \
+    'regolith.wallpaper.color.secondary: #0000ff' 'regolith.wallpaper.color.shading.type: vertical'
+expect_image 'transparent picture over a gradient: the gradient shows' Virtual-1 \
+    size=64x40 0,0=#ff0000 0,-1=#0000ff
+run "regolith.wallpaper.file: $WORK/wide.png" 'regolith.wallpaper.options: wallpaper' \
+    'regolith.wallpaper.color.primary: red' 'regolith.wallpaper.color.secondary: #0000ff' \
+    'regolith.wallpaper.color.shading.type: vertical'
+expect 'tiled over a gradient: drawn by swaybg' "output * background $WORK/wide.png tile #ff0000"
+if compgen -G "$WORK/run/regolith-swaybg/picture-*.png" > /dev/null; then
+    echo "FAIL images are removed when swaybg draws the picture" >&2; status=1
+else
+    echo "ok   images are removed when swaybg draws the picture"
+fi
+
+# The pictures of a folder or slideshow are placed the same way
+: > "$STUB_LOG"
+printf '%s\0' "$WORK/wide.png" | STUB_OUTPUTS=$TWO_OUTPUTS PATH="$WORK/bin:$PATH" \
+    bash "$SCRIPT" --picture fill '#ff0000' '' '' "$WORK" span > /dev/null 2>> "$WORK/err"
+expect_image 'folder picture, spanned' HDMI-A-1 size=60x40 0,20=#00ff00 -1,20=#ff0000
+: > "$STUB_LOG"
+printf '%s\0' "$WORK/wide.png" | STUB_OUTPUTS=$TWO_OUTPUTS PATH="$WORK/bin:$PATH" \
+    bash "$SCRIPT" --picture fill '#ff0000' '' '' "$WORK" '' > /dev/null 2>> "$WORK/err"
+expect 'folder picture, mode set: drawn by swaybg' "output * background $WORK/wide.png fill #ff0000"
+
+# --follow-outputs draws the background again when the outputs change
+# shellcheck disable=SC2317,SC2329
+no_outputs_lock() { ! compgen -G "$WORK/run/regolith-swaybg-follow-outputs.*" > /dev/null; }
+follow_outputs() {
+    PATH="$WORK/bin:$PATH" bash "$SCRIPT" --follow-outputs > /dev/null 2>> "$WORK/err" &
+    watcher=$!
+}
+rm -f "$STUB_SWAY_EXIT" "$WORK/events.pid"
+export STUB_OUTPUTS_FILE=$WORK/outputs
+printf '%s\n' "$ONE_OUTPUT" > "$STUB_OUTPUTS_FILE"
+printf '%s\n' 'regolith.wallpaper.color.primary: red' 'regolith.wallpaper.color.secondary: #0000ff' \
+    'regolith.wallpaper.color.shading.type: vertical' > "$STUB_RESOURCES"
+: > "$STUB_LOG"
+follow_outputs
+first=$watcher
+check '--follow-outputs: waits for output events' wait_for 3 alive "$WORK/events.pid"
+events=$(cat "$WORK/events.pid" 2> /dev/null)
+touch "$WORK/event"
+sleep 1
+check '--follow-outputs: an event that leaves the layout as it was draws nothing' [ ! -s "$STUB_LOG" ]
+printf '%s\n' "$TWO_OUTPUTS" > "$STUB_OUTPUTS_FILE"
+touch "$WORK/event"; sleep 0.1; touch "$WORK/event"; sleep 0.1; touch "$WORK/event"
+check '--follow-outputs: a new output is drawn' \
+    wait_for 3 grep -qF "output \"HDMI-A-1\" background $WORK/run/regolith-swaybg/gradient-vertical-ff0000-0000ff-60x40.png fill #ff0000" "$STUB_LOG"
+sleep 1
+check '--follow-outputs: a burst of events draws once' [ "$(grep -c '^output \* background' "$STUB_LOG")" = 1 ]
+# A second watcher for the same sway, as from a reload: ends at once
+follow_outputs
+check '--follow-outputs: a second watcher for the same sway ends at once' wait_for 2 ended "$watcher"
+check '--follow-outputs: the first watcher keeps running' running "$first"
+touch "$STUB_SWAY_EXIT"
+check '--follow-outputs: ends when sway exits' wait_for 3 ended "$first"
+check '--follow-outputs: swaymsg ends with it' wait_for 2 ended "$events"
+check '--follow-outputs: its lock is removed' wait_for 2 no_outputs_lock
+unset STUB_OUTPUTS_FILE
 
 exit $status
