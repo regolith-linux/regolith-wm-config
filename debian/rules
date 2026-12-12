@@ -48,4 +48,5 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-terminal-alt.sh
 	bash tests/check-screen-record.sh
 	bash tests/check-positional-bindings.sh
+	bash tests/check-floating-fit.sh
 endif

@@ -1,0 +1,914 @@
+#!/usr/bin/python3
+"""Keep floating windows inside the output they are on, in i3 and sway.
+
+    regolith-wm-floating-fit [MAX_SIZE]
+
+MAX_SIZE is the value of the wm.floatingwindow.max_size resource, which
+45_floating-window-fit passes with set_from_resource: "<w> x <h>", each side
+a pixel count or a whole-number percentage of the usable area, or "none" to
+leave floating windows alone. Without it the cap is "100% x 100%". A value
+that does not parse is reported here, on the session's error output, and the
+default is used.
+
+The usable area of a window is the rectangle the window manager reports for
+its workspace: the output minus bars and other struts, in layout (logical)
+pixels. A floating window is fitted when it opens floating, is floated by a
+rule or by the user, lands on another output, or its output's usable area
+shrinks (the output went away, changed resolution or scale). Fitting looks at
+the frame (the window with its border and title bar):
+
+  - on each axis where the frame is larger than the cap, it is shrunk to the
+    cap, rounded down to the window's size increments;
+  - a window whose minimum size does not fit the cap keeps its minimum size on
+    that axis, flush with the start of the usable area, so that its title bar
+    and close button stay on screen (even when the minimum is larger than the
+    whole usable area);
+  - a window that was shrunk, or that stuck out of the usable area, is
+    centred in it.
+
+Windows that already fit are left exactly where the window manager put them,
+and nothing is done again until the next of those events happens to a
+window, so a window the user moves or enlarges afterwards stays as it is.
+(While the layout settles, for a moment after a fit, a window whose usable
+area changes again is fitted again from the size it had.)
+Tiled and fullscreen windows, windows on the scratchpad and X11 windows whose
+size hints carry a user-specified size (USSize, e.g. xterm -geometry) are
+never touched.
+
+The minimum size of an X11 or Xwayland window comes from its size hints
+(WM_NORMAL_HINTS, read with python3-xlib). sway reports no minimum size for
+native Wayland windows, and its resize command does not apply them; only an
+interactive resize from a window border does. After shrinking a native
+window, the program therefore presses and releases a button, without moving,
+on the window's bottom-right border corner through a virtual pointer of its
+own on a separate seat (named after the program; no real pointer moves), so
+that sway applies the window's minimum size, then places the window by the
+size it got. Where that cannot be done (the window has no border, its
+workspace is not shown, or another window covers that corner), the size the
+client itself keeps after the shrink counts as its minimum.
+
+The program talks to the window manager over its IPC socket ($SWAYSOCK or
+$I3SOCK), and to sway's Wayland socket ($WAYLAND_DISPLAY) for the above.
+Only one instance runs per window manager: the partials start it
+with exec_always, so i3 starts a new one on every restart and sway on every
+reload, with the resource's new value; a new instance replaces the previous
+one, which exits. It exits when the window manager does.
+"""
+
+import fcntl
+import heapq
+import itertools
+import json
+import os
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+PROG = "regolith-wm-floating-fit"
+RESOURCE = "wm.floatingwindow.max_size"
+DEFAULT_MAX_SIZE = "100% x 100%"
+
+# i3 IPC message and event types (sway speaks the same protocol)
+RUN_COMMAND = 0
+GET_WORKSPACES = 1
+SUBSCRIBE = 2
+GET_TREE = 4
+GET_VERSION = 7
+EVENT_BIT = 1 << 31
+EVENT_WORKSPACE = EVENT_BIT | 0
+EVENT_OUTPUT = EVENT_BIT | 1
+EVENT_WINDOW = EVENT_BIT | 3
+EVENT_SHUTDOWN = EVENT_BIT | 6
+IPC_MAGIC = b"i3-ipc"
+IPC_HEADER = struct.Struct("=6sII")
+
+# WM_SIZE_HINTS flags (Xutil.h)
+US_SIZE = 1 << 1
+P_MIN_SIZE = 1 << 4
+P_RESIZE_INC = 1 << 6
+P_BASE_SIZE = 1 << 8
+
+# Output changes are applied over more than one event loop iteration (i3
+# replaces a RandR monitor in two steps, sway moves workspaces off a disabled
+# output after announcing it), so the layout is compared again a little later.
+OUTPUT_RECHECKS = (0.15, 0.3, 0.5, 0.75, 1.0, 1.3, 1.6, 2.0, 2.5)
+
+# A window fitted a moment ago is fitted again to its usable area as that
+# area settles (bars claim their space on a new output after it appears), for
+# this long after the fit.
+REFIT_TIME = 2.5
+
+# A Wayland client may refuse a size smaller than its minimum and commit a
+# larger one; the window is then placed again with the size it took. How long
+# to watch for that after a fit, and how often to look.
+SETTLE_TIME = 1.0
+SETTLE_POLL = 0.04
+FIT_ATTEMPTS = 2
+
+# How long a new instance waits for the previous one to exit.
+TAKEOVER_TIMEOUT = 5.0
+
+# sway: the seat of the virtual pointer that makes sway apply a native
+# window's minimum size, and how long to wait on sway's Wayland socket.
+SEAT = PROG
+WAYLAND_TIMEOUT = 1.0
+BTN_LEFT = 0x110
+# sway applies a resize once the client has drawn the new size, or after its
+# transaction timeout (txn_timeout, 200 ms by default); until then a press
+# lands on the window as it was drawn before. Press only after this long.
+PRESS_DELAY = 0.35
+
+
+def log(message):
+    print(f"{PROG}: {message}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# the cap
+# ---------------------------------------------------------------------------
+
+_SIDE = r"\s*([0-9]+)\s*(%?)\s*"
+_MAX_SIZE = re.compile(_SIDE + r"[xX]" + _SIDE)
+
+
+def parse_max_size(text):
+    """'<w> x <h>' -> ((w, w_is_percent), (h, h_is_percent)); 'none' -> None.
+
+    Each side is a positive pixel count or a positive whole-number
+    percentage. Raises ValueError for anything else."""
+    text = text.strip()
+    if text.lower() == "none":
+        return None
+    match = _MAX_SIZE.fullmatch(text)
+    if not match:
+        raise ValueError(text)
+    sides = ((int(match.group(1)), match.group(2) == "%"),
+             (int(match.group(3)), match.group(4) == "%"))
+    if any(value <= 0 for value, _ in sides):
+        raise ValueError(text)
+    return sides
+
+
+def resolve_cap(max_size, area):
+    """The cap in pixels for a usable area {width, height}: percentages are
+    of the area, and the cap is never larger than the area."""
+    cap = []
+    for (value, percent), length in zip(max_size, (area["width"], area["height"])):
+        cap.append(min(length, length * value // 100 if percent else value))
+    return tuple(cap)
+
+
+def max_size_from_args(argv):
+    """The cap from the command line, falling back to the default (with a
+    message) when the value does not parse."""
+    text = " ".join(argv).strip()
+    if not text:
+        text = DEFAULT_MAX_SIZE
+    try:
+        return parse_max_size(text)
+    except ValueError:
+        log(f"{RESOURCE}: cannot use {text!r}: expected '<w> x <h>' with pixel "
+            f"counts or whole percentages, or 'none'; using '{DEFAULT_MAX_SIZE}'")
+        return parse_max_size(DEFAULT_MAX_SIZE)
+
+
+# ---------------------------------------------------------------------------
+# fitting
+# ---------------------------------------------------------------------------
+
+class SizeHints:
+    """What fitting needs from a window's size hints, per axis."""
+
+    def __init__(self, minimum=(0, 0), base=(0, 0), increment=(1, 1),
+                 user_size=False):
+        self.minimum = minimum
+        self.base = base
+        self.increment = increment
+        self.user_size = user_size
+
+    @classmethod
+    def from_wm_size_hints(cls, values):
+        """From the raw WM_NORMAL_HINTS vector: flags, x, y, width, height,
+        min width/height, max width/height, width/height increments, min and
+        max aspect, base width/height, gravity."""
+        values = list(values) + [0] * (18 - len(values))
+        flags = values[0]
+        minimum = base = (0, 0)
+        increment = (1, 1)
+        if flags & P_MIN_SIZE:
+            minimum = (max(0, values[5]), max(0, values[6]))
+        if flags & P_BASE_SIZE:
+            base = (max(0, values[15]), max(0, values[16]))
+        elif flags & P_MIN_SIZE:
+            base = minimum  # ICCCM: the minimum size stands in for the base size
+        if not flags & P_MIN_SIZE and flags & P_BASE_SIZE:
+            minimum = base  # and the base size for the minimum size
+        if flags & P_RESIZE_INC:
+            increment = (max(1, values[9]), max(1, values[10]))
+        return cls(minimum, base, increment, bool(flags & US_SIZE))
+
+
+def inside(frame, area):
+    return (frame["x"] >= area["x"] and frame["y"] >= area["y"]
+            and frame["x"] + frame["width"] <= area["x"] + area["width"]
+            and frame["y"] + frame["height"] <= area["y"] + area["height"])
+
+
+def placement(size, cap, area):
+    """Where a frame of this size goes: flush with the start of the area on
+    an axis where it is larger than the cap (its minimum size won), centred
+    on the others."""
+    position = []
+    for length, limit, start, span in zip(size, cap, (area["x"], area["y"]),
+                                          (area["width"], area["height"])):
+        if length > limit:
+            position.append(start)
+        else:
+            position.append(start + (span - length) // 2)
+    return tuple(position)
+
+
+def plan_fit(frame, client, area, cap, hints, force=False):
+    """The frame geometry (x, y, width, height) a floating window gets, or
+    None when it is to be left alone (with force, only when it is already
+    there).
+
+    frame: the window with its decorations, {x, y, width, height}.
+    client: the window's own size, (width, height).
+    area: the usable area of its workspace.
+    cap: the resolved cap, (width, height).
+    hints: its SizeHints."""
+    if hints.user_size:
+        return None
+    frame_size = (frame["width"], frame["height"])
+    if not force and inside(frame, area) and all(f <= c for f, c in zip(frame_size, cap)):
+        return None
+    size = []
+    for axis in (0, 1):
+        decoration = frame_size[axis] - client[axis]
+        minimum, base, step = (hints.minimum[axis], hints.base[axis],
+                               hints.increment[axis])
+        if minimum + decoration > cap[axis]:
+            size.append(minimum + decoration if minimum else frame_size[axis])
+        elif frame_size[axis] > cap[axis]:
+            room = cap[axis] - decoration
+            if step > 1 and room > base:
+                room = base + (room - base) // step * step
+            size.append(max(room, minimum) + decoration)
+        else:
+            size.append(frame_size[axis])
+    position = placement(size, cap, area)
+    target = (*position, *size)
+    if target == (frame["x"], frame["y"], *frame_size):
+        return None
+    return target
+
+
+# ---------------------------------------------------------------------------
+# window manager IPC
+# ---------------------------------------------------------------------------
+
+class Connection:
+    """One IPC connection to i3 or sway."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def _read(self, count):
+        data = b""
+        while len(data) < count:
+            chunk = self.sock.recv(count - len(data))
+            if not chunk:
+                raise EOFError("the window manager closed the connection")
+            data += chunk
+        return data
+
+    def send(self, kind, payload=""):
+        data = payload.encode()
+        self.sock.sendall(IPC_HEADER.pack(IPC_MAGIC, len(data), kind) + data)
+
+    def receive(self):
+        magic, length, kind = IPC_HEADER.unpack(self._read(IPC_HEADER.size))
+        if magic != IPC_MAGIC:
+            raise EOFError("not an i3 IPC message")
+        return kind, json.loads(self._read(length) or b"null")
+
+    def request(self, kind, payload=""):
+        self.send(kind, payload)
+        while True:
+            reply_kind, reply = self.receive()
+            if reply_kind == kind:
+                return reply
+
+
+def socket_path():
+    for name in ("SWAYSOCK", "I3SOCK"):
+        path = os.environ.get(name)
+        if path:
+            return path
+    try:
+        path = subprocess.run(["i3", "--get-socketpath"], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        path = ""
+    return path or None
+
+
+class Window:
+    """A floating window on a regular workspace, as the tree shows it."""
+
+    def __init__(self, con, leaf, output, area):
+        self.id = leaf["id"]
+        self.frame = _rect(con.get("rect"))
+        shell = leaf.get("shell")
+        if "shell" in leaf:
+            # sway leaves the title bar out of the rect it reports; the
+            # commands place and size the whole frame
+            title = _rect(leaf.get("deco_rect"))["height"]
+            self.frame["y"] -= title
+            self.frame["height"] += title
+        window_rect = _rect(leaf.get("window_rect"))
+        self.client = (window_rect["width"], window_rect["height"])
+        self.output = output
+        self.area = area
+        self.fullscreen = bool(leaf.get("fullscreen_mode") or con.get("fullscreen_mode"))
+        self.x11_id = leaf.get("window") if shell in (None, "xwayland") else None
+        self.wayland = shell is not None and shell != "xwayland"
+        # sway: the size the window first mapped (or was floated) with
+        natural = _rect(leaf.get("geometry"))
+        self.natural = (natural["width"], natural["height"])
+        self.border = leaf.get("border")
+        self.border_width = int(leaf.get("current_border_width") or 0)
+        # whether its workspace is shown with nothing fullscreen on it, and
+        # the frames of the floating windows stacked above it
+        self.shown = False
+        self.above = []
+
+
+def _rect(rect):
+    rect = rect or {}
+    return {key: int(rect.get(key, 0)) for key in ("x", "y", "width", "height")}
+
+
+def _leaves(node):
+    children = node.get("nodes", []) + node.get("floating_nodes", [])
+    if not children:
+        yield node
+    for child in children:
+        yield from _leaves(child)
+
+
+def _has_fullscreen(node):
+    """Whether a window or container in this tree is fullscreen (workspaces
+    always report a fullscreen mode)."""
+    if node.get("type") in ("con", "floating_con") and node.get("fullscreen_mode"):
+        return True
+    return any(_has_fullscreen(child)
+               for child in node.get("nodes", []) + node.get("floating_nodes", []))
+
+
+def floating_windows(tree, workspaces):
+    """{leaf id: Window} for the floating windows on regular workspaces."""
+    areas = {(ws.get("output"), ws.get("name")): _rect(ws.get("rect"))
+             for ws in workspaces}
+    visible = {(ws.get("output"), ws.get("name")) for ws in workspaces
+               if ws.get("visible")}
+    any_fullscreen = _has_fullscreen(tree)
+    found = {}
+
+    def walk(node, output):
+        kind = node.get("type")
+        if kind == "output":
+            output = node.get("name")
+            if output is None or output.startswith("__"):
+                return  # the scratchpad
+        if kind == "workspace":
+            name = node.get("name")
+            if name is None or name.startswith("__"):
+                return
+            area = areas.get((output, name)) or _rect(node.get("rect"))
+            shown = (output, name) in visible and not any_fullscreen
+            floating = node.get("floating_nodes", [])
+            for index, con in enumerate(floating):
+                leaves = list(_leaves(con))
+                if len(leaves) == 1 and leaves[0].get("id") is not None:
+                    window = Window(con, leaves[0], output, area)
+                    window.shown = shown
+                    window.above = [_rect(other.get("rect"))
+                                    for other in floating[index + 1:]]
+                    found[window.id] = window
+        for child in node.get("nodes", []):
+            walk(child, output)
+
+    walk(tree, None)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# X11 size hints
+# ---------------------------------------------------------------------------
+
+class X11Hints:
+    """Reads WM_NORMAL_HINTS from the session's X server (i3's, or sway's
+    Xwayland), connecting on first use."""
+
+    def __init__(self):
+        self.display = None
+        self.unavailable = False
+
+    def get(self, window_id):
+        if not window_id or self.unavailable:
+            return SizeHints()
+        for _attempt in (1, 2):
+            try:
+                return self._read(window_id)
+            except ImportError as err:
+                log(f"cannot read X11 size hints: {err}")
+                self.unavailable = True
+                return SizeHints()
+            except Exception:  # the window is gone, or the connection broke
+                self._close()
+        return SizeHints()
+
+    def _read(self, window_id):
+        from Xlib import Xatom, display as xdisplay
+        if self.display is None:
+            self.display = xdisplay.Display()
+        window = self.display.create_resource_object("window", window_id)
+        prop = window.get_full_property(Xatom.WM_NORMAL_HINTS, Xatom.WM_SIZE_HINTS)
+        if prop is None or prop.format != 32:
+            return SizeHints()
+        return SizeHints.from_wm_size_hints(prop.value)
+
+    def _close(self):
+        if self.display is not None:
+            try:
+                self.display.close()
+            except Exception:
+                pass
+        self.display = None
+
+
+# ---------------------------------------------------------------------------
+# sway: native windows' minimum size
+# ---------------------------------------------------------------------------
+
+def corner_press(frame, window):
+    """Where to press so that sway applies a native window's minimum size:
+    the bottom-right corner of the border of its frame (x, y, width, height),
+    or None when that cannot be done safely there. Only a press on a border
+    starts sway's interactive resize, which is what applies the minimum, so
+    the window needs a border, a workspace that is shown, and that corner
+    free of other floating windows and inside its usable area."""
+    if window.border not in ("normal", "pixel") or window.border_width < 1:
+        return None
+    if not window.shown:
+        return None
+    x, y, width, height = frame
+    corner = (x + width - 1, y + height - 1)
+    area = window.area
+    if not (area["x"] <= x and area["y"] <= y
+            and corner[0] < area["x"] + area["width"]
+            and corner[1] < area["y"] + area["height"]):
+        return None
+    for other in window.above:
+        if (other["x"] <= corner[0] < other["x"] + other["width"]
+                and other["y"] <= corner[1] < other["y"] + other["height"]):
+            return None
+    return corner
+
+
+def absolute_motion(point, layout):
+    """zwlr_virtual_pointer_v1.motion_absolute arguments (x, y, x extent,
+    y extent) that put the pointer on the middle of a layout pixel."""
+    return (2 * (point[0] - layout["x"]) + 1, 2 * (point[1] - layout["y"]) + 1,
+            2 * layout["width"], 2 * layout["height"])
+
+
+class VirtualPointer:
+    """A short-lived client of sway's Wayland socket with a virtual pointer
+    (wlr-virtual-pointer-unstable-v1) on the program's own seat."""
+
+    def __init__(self, seat_name):
+        name = os.environ.get("WAYLAND_DISPLAY")
+        if not name:
+            raise OSError("no $WAYLAND_DISPLAY")
+        if not os.path.isabs(name):
+            name = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), name)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(WAYLAND_TIMEOUT)
+        self.next_id = 2
+        self.globals = []
+        self.seats = {}
+        self.pointer = None
+        try:
+            self.sock.connect(name)
+            self.registry = self._new_id()
+            self._send(1, 1, struct.pack("=I", self.registry))  # get_registry
+            self.roundtrip()
+            manager = next((g for g in self.globals
+                            if g[1] == "zwlr_virtual_pointer_manager_v1"), None)
+            if manager is None:
+                raise OSError("sway offers no virtual pointer")
+            self.manager = self._bind(manager, 1)
+            for item in self.globals:
+                if item[1] == "wl_seat" and item[2] >= 2:
+                    self.seats[self._bind(item, 2)] = None
+            self.roundtrip()
+            seat = next((oid for oid, seat in self.seats.items() if seat == seat_name), None)
+            if seat is None:
+                raise OSError(f"no seat {seat_name}")
+            self.pointer = self._new_id()
+            self._send(self.manager, 0, struct.pack("=II", seat, self.pointer))
+            self.roundtrip()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        try:
+            if self.pointer is not None:
+                self._send(self.pointer, 8)  # destroy
+                self.roundtrip()
+        except (OSError, EOFError):
+            pass
+        finally:
+            self.pointer = None
+            self.sock.close()
+
+    def _new_id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+    @staticmethod
+    def _string(value):
+        data = value.encode() + b"\0"
+        return struct.pack("=I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+    def _send(self, target, opcode, payload=b""):
+        self.sock.sendall(struct.pack("=II", target, (len(payload) + 8) << 16 | opcode)
+                          + payload)
+
+    def _bind(self, item, version):
+        number, interface, offered = item
+        oid = self._new_id()
+        self._send(self.registry, 0, struct.pack("=I", number) + self._string(interface)
+                   + struct.pack("=II", min(version, offered), oid))
+        return oid
+
+    def _read(self, count):
+        data = b""
+        while len(data) < count:
+            chunk = self.sock.recv(count - len(data))
+            if not chunk:
+                raise EOFError("sway closed the Wayland connection")
+            data += chunk
+        return data
+
+    def roundtrip(self):
+        callback = self._new_id()
+        self._send(1, 0, struct.pack("=I", callback))  # wl_display.sync
+        while True:
+            target, header = struct.unpack("=II", self._read(8))
+            opcode, size = header & 0xFFFF, header >> 16
+            data = self._read(size - 8)
+            if target == callback:
+                return
+            if target == 1 and opcode == 0:  # wl_display.error
+                raise OSError("Wayland protocol error")
+            if target == self.registry and opcode == 0:  # global
+                number, length = struct.unpack_from("=II", data)
+                interface = data[8:8 + length - 1].decode()
+                version, = struct.unpack_from("=I", data, 8 + (length + 3) // 4 * 4)
+                self.globals.append((number, interface, version))
+            elif target in self.seats and opcode == 1:  # wl_seat.name
+                length, = struct.unpack_from("=I", data)
+                self.seats[target] = data[4:4 + length - 1].decode()
+
+    def _event(self, opcode, payload):
+        self._send(self.pointer, opcode, payload)
+        self._send(self.pointer, 4)  # frame
+        self.roundtrip()
+
+    def click_in_place(self, point, layout):
+        """Move to a layout pixel, press the left button, report a motion of
+        nothing, and release."""
+        now = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        self._event(1, struct.pack("=IIIII", now, *absolute_motion(point, layout)))
+        self._event(2, struct.pack("=III", now, BTN_LEFT, 1))
+        try:
+            self._event(0, struct.pack("=Iii", now, 0, 0))
+        finally:
+            self._event(2, struct.pack("=III", now, BTN_LEFT, 0))
+
+
+# ---------------------------------------------------------------------------
+# the event loop
+# ---------------------------------------------------------------------------
+
+class Fitter:
+    def __init__(self, path, max_size):
+        self.max_size = max_size
+        self.commands = Connection(path)
+        self.events = Connection(path)
+        reply = self.events.request(
+            SUBSCRIBE, json.dumps(["window", "workspace", "output", "shutdown"]))
+        if not reply or not reply.get("success"):
+            raise EOFError(f"cannot subscribe to window manager events: {reply}")
+        version = self.commands.request(GET_VERSION) or {}
+        # sway's "move position" is relative to the workspace; both take
+        # absolute layout coordinates with these words.
+        sway = version.get("variant") == "sway" or version.get("major", 4) < 4
+        self.move_to = "move absolute position" if sway else "move position"
+        self.hints = X11Hints()
+        self.sway = sway
+        self.layout = None
+        self.pointer_failed = False
+        # leaf id -> (output, usable area) when last seen, to tell which
+        # windows landed on another output or lost room
+        self.known = {}
+        # leaf id -> (deadline, usable area, frame size, client size, hints)
+        # of windows fitted a moment ago, for REFIT_TIME
+        self.recent = {}
+        self.timers = []
+        self.counter = itertools.count()
+
+    # -- helpers ---------------------------------------------------------------
+
+    def windows(self):
+        tree = self.commands.request(GET_TREE)
+        self.layout = _rect(tree.get("rect"))
+        return floating_windows(tree, self.commands.request(GET_WORKSPACES))
+
+    def after(self, delay, callback):
+        heapq.heappush(self.timers, (time.monotonic() + delay, next(self.counter),
+                                     callback))
+
+    def run_command(self, command):
+        for reply in self.commands.request(RUN_COMMAND, command) or []:
+            if not reply.get("success"):
+                log(f"{command!r} failed: {reply.get('error')}")
+
+    # -- fitting ---------------------------------------------------------------
+
+    def fit(self, window, attempts=FIT_ATTEMPTS, original=None):
+        """Fit a window; with original (frame size, client size, hints),
+        fit it again from the size it had before it was last fitted."""
+        if window.fullscreen:
+            return
+        if original is None:
+            hints = self.hints.get(window.x11_id) if window.x11_id else SizeHints()
+            original = ((window.frame["width"], window.frame["height"]),
+                        window.client, hints)
+            frame, client = window.frame, window.client
+        else:
+            hints = original[2]
+            frame = dict(window.frame, width=original[0][0], height=original[0][1])
+            client = original[1]
+        cap = resolve_cap(self.max_size, window.area)
+        target = plan_fit(frame, client, window.area, cap, hints,
+                          force=frame is not window.frame)
+        if target is None or target == (window.frame["x"], window.frame["y"],
+                                        window.frame["width"], window.frame["height"]):
+            return
+        self.recent[window.id] = (time.monotonic() + REFIT_TIME, window.area, *original)
+        x, y, width, height = target
+        command = f"[con_id={window.id}] "
+        if (width, height) != (window.frame["width"], window.frame["height"]):
+            command += f"resize set {width} px {height} px, "
+        command += f"{self.move_to} {x} px {y} px"
+        self.run_command(command)
+        if window.wayland:
+            now = time.monotonic()
+            shrunk = (width, height) != (window.frame["width"], window.frame["height"])
+            press = now + PRESS_DELAY if shrunk else None
+            self.after(SETTLE_POLL, lambda: self.settle(
+                window.id, target, cap, now + SETTLE_TIME, attempts, press))
+
+    def apply_minimum(self, window, target, cap):
+        """sway: make sway apply a native window's minimum size now that it
+        was shrunk to target and sway shows it so, and place it by the size it
+        got. Returns the frame geometry the window now has."""
+        corner = corner_press(target, window)
+        if corner is None or not self.sway or self.pointer_failed or not self.layout:
+            return target
+        try:
+            self.run_command(f"seat {SEAT} hide_cursor 1")
+            pointer = VirtualPointer(SEAT)
+            try:
+                pointer.click_in_place(corner, self.layout)
+            finally:
+                pointer.close()
+        except (OSError, EOFError, ValueError, struct.error) as err:
+            log(f"cannot apply minimum sizes of Wayland windows: {err}")
+            self.pointer_failed = True
+            return target
+        now = self.windows().get(window.id)
+        if now is None:
+            return target
+        frame = now.frame
+        if (frame["x"], frame["y"]) != target[:2]:
+            return target
+        size = (frame["width"], frame["height"])
+        position = placement(size, cap, window.area)
+        if position != target[:2]:
+            self.run_command(f"[con_id={window.id}] {self.move_to} "
+                             f"{position[0]} px {position[1]} px")
+        return (*position, *size)
+
+    def settle(self, con_id, target, cap, deadline, attempts, press=None):
+        """Follow up on a Wayland window after a fit. A window that was
+        shrunk gets its minimum size applied (apply_minimum) once sway shows
+        it at the new size, at the time press. A client may also commit
+        another size than the one it was given: sway resizes the frame to
+        what the client commits, keeping its top-left corner; any other move
+        means somebody else moved the window, and it is left alone. The
+        commit may answer an older configure (the window was floated a moment
+        before), so the window is fitted again; when the client keeps its size
+        (its own minimum size), it is placed with the size it took."""
+        window = self.windows().get(con_id)
+        if window is None or window.fullscreen:
+            return
+        frame = window.frame
+        if (frame["x"], frame["y"]) != target[:2]:
+            return
+        size = (frame["width"], frame["height"])
+        if size == target[2:]:
+            now = time.monotonic()
+            if press is not None and now >= press:
+                press = None
+                applied = self.apply_minimum(window, target, cap)
+                if applied != target:
+                    target, deadline = applied, max(deadline, now + SETTLE_TIME)
+            if press is not None or now < deadline:
+                self.after(SETTLE_POLL, lambda: self.settle(
+                    con_id, target, cap, deadline, attempts, press))
+            return
+        if attempts > 1 and window.client == window.natural:
+            self.fit(window, attempts - 1)
+            return
+        position = placement(size, cap, window.area)
+        if position != target[:2]:
+            self.run_command(f"[con_id={con_id}] {self.move_to} "
+                             f"{position[0]} px {position[1]} px")
+
+    def fit_by_id(self, con_id):
+        """A window opened floating or was floated."""
+        window = self.windows().get(con_id)
+        if window is None:
+            self.known.pop(con_id, None)
+            return
+        self.fit(window)
+        window = self.windows().get(con_id) or window
+        self.known[con_id] = (window.output, window.area)
+
+    def check_layout(self):
+        """Fit the windows that landed on another output, or whose usable
+        area shrank, since the layout was last seen; fit the windows fitted a
+        moment ago again if their usable area changed since."""
+        windows = self.windows()
+        now = time.monotonic()
+        self.recent = {con_id: entry for con_id, entry in self.recent.items()
+                       if entry[0] > now and con_id in windows}
+        for con_id, window in windows.items():
+            recent = self.recent.get(con_id)
+            if recent is not None:
+                if window.area != recent[1]:
+                    self.fit(window, original=recent[2:])
+                    deadline, _area, *original = self.recent[con_id]
+                    self.recent[con_id] = (deadline, window.area, *original)
+                continue
+            seen = self.known.get(con_id)
+            if seen is None:
+                continue
+            output, area = seen
+            if (window.output != output or window.area["width"] < area["width"]
+                    or window.area["height"] < area["height"]):
+                self.fit(window)
+        if windows:
+            windows = self.windows()
+        self.known = {con_id: (window.output, window.area)
+                      for con_id, window in windows.items()}
+
+    # -- events ------------------------------------------------------------------
+
+    def handle(self, kind, event):
+        change = (event or {}).get("change")
+        if kind == EVENT_SHUTDOWN:
+            raise EOFError("the window manager is shutting down")
+        if kind == EVENT_WINDOW:
+            con_id = (event.get("container") or {}).get("id")
+            if change in ("new", "floating") and con_id is not None:
+                self.fit_by_id(con_id)
+            elif change == "move":
+                self.check_layout()
+            elif change == "close":
+                self.known.pop(con_id, None)
+                self.recent.pop(con_id, None)
+        elif kind == EVENT_WORKSPACE and change == "move":
+            self.check_layout()
+        elif kind == EVENT_OUTPUT:
+            self.check_layout()
+            for delay in OUTPUT_RECHECKS:
+                self.after(delay, self.check_layout)
+
+    def run(self):
+        self.check_layout()
+        while True:
+            timeout = None
+            if self.timers:
+                timeout = max(0.0, self.timers[0][0] - time.monotonic())
+            readable, _, _ = select.select([self.events], [], [], timeout)
+            if readable:
+                self.handle(*self.events.receive())
+            while self.timers and self.timers[0][0] <= time.monotonic():
+                _when, _n, callback = heapq.heappop(self.timers)
+                callback()
+
+
+# ---------------------------------------------------------------------------
+# one instance per window manager
+# ---------------------------------------------------------------------------
+
+def _is_instance(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return PROG.encode() in handle.read()
+    except OSError:
+        return False
+
+
+def take_over(path):
+    """Become the only instance for this window manager: ask the running one
+    to exit and wait for its lock. Returns the lock's file descriptor, held
+    for the life of the process, or None."""
+    directory = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(path))
+    lock = os.path.join(directory, f"{PROG}-{os.getuid()}-{name}.lock")
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    deadline = time.monotonic() + TAKEOVER_TIMEOUT
+    signalled = set()
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            pass
+        try:
+            pid = int(os.pread(fd, 32, 0).split()[0])
+        except (ValueError, IndexError, OSError):
+            pid = None
+        if pid and pid != os.getpid() and pid not in signalled and _is_instance(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                signalled.add(pid)
+            except OSError:
+                pass
+        if time.monotonic() >= deadline:
+            log("the running instance did not exit")
+            os.close(fd)
+            return None
+        time.sleep(0.02)
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+    return fd
+
+
+def main(argv):
+    max_size = max_size_from_args(argv)
+    path = socket_path()
+    if not path:
+        log("no window manager IPC socket ($SWAYSOCK or $I3SOCK)")
+        return 1
+    lock = take_over(path)
+    if lock is None:
+        return 1
+    if max_size is None:
+        return 0  # "none": leave floating windows alone
+    try:
+        fitter = Fitter(path, max_size)
+        fitter.run()
+    except (EOFError, ConnectionError) as err:
+        # The window manager exited or restarted; a restarted i3 starts a
+        # new instance.
+        if not isinstance(err, EOFError):
+            log(str(err))
+        return 0
+    except OSError as err:
+        log(str(err))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

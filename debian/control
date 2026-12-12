@@ -53,6 +53,7 @@ Depends: ${misc:Depends},
   regolith-wm-config (= ${binary:Version}),
   regolith-i3-dbus-activation
 Recommends: regolith-i3-compositor,
+  regolith-wm-floating-fit,
   regolith-wm-quick-toggles,
   regolith-i3-control-center-default | regolith-i3-control-center,
   regolith-i3-wallpaper-folder,
@@ -76,6 +77,7 @@ Depends: ${misc:Depends},
   regolith-wm-config (= ${binary:Version}),
   regolith-sway-dbus-activation
 Recommends: regolith-sway-background,
+  regolith-wm-floating-fit,
   regolith-wm-quick-toggles,
   regolith-sway-clamshell,
   regolith-sway-control-center-default | regolith-sway-control-center,
@@ -571,6 +573,19 @@ Depends: ${misc:Depends},
   regolith-wm-config,
   grimshot
 Description: Enable window and screen captures
+
+Package: regolith-wm-floating-fit
+Architecture: any
+Depends: ${misc:Depends},
+  python3,
+  python3-xlib,
+  regolith-wm-config
+Description: Keep floating windows inside their screen in i3 and sway
+ Shrinks and centers floating dialogs and windows that do not fit the
+ usable area of the output they are on, when they open or float, move to
+ another output, or their output shrinks or goes away, for Wayland and X11
+ windows alike. The wm.floatingwindow.max_size resource sets the largest
+ size, in pixels or percent of the usable area, or turns this off.
 
 Package: regolith-wm-quick-toggles
 Architecture: any
