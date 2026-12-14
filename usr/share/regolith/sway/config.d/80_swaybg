@@ -2,3 +2,6 @@ exec_always --no-startup-id /usr/bin/regolith-set-swaybg
 # Draw the other picture of a Default/Dark wallpaper pair when the style
 # changes, as X11 does
 exec --no-startup-id /usr/bin/regolith-set-swaybg --follow-style
+# Draw the background again when displays come, go or change, as X11 does.
+# One watcher runs per sway: the ones started by later reloads end at once.
+exec_always --no-startup-id /usr/bin/regolith-set-swaybg --follow-outputs
