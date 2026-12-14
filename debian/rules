@@ -63,6 +63,7 @@ override_dh_gencontrol:
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash tests/check-set-swaybg.sh
+	bash tests/check-workspace-step.sh
 	bash tests/check-quick-toggles.sh
 	bash tests/check-sway-gtklock.sh
 	bash tests/check-i3-touchpad-gestures.sh
