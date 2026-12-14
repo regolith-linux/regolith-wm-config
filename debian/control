@@ -63,6 +63,7 @@ Recommends: regolith-i3-compositor,
   regolith-i3-next-workspace,
   regolith-wm-screen-recording,
   regolith-i3-session,
+  regolith-inputd,
   regolith-i3-touchpad-gestures,
   regolith-i3-workspace-memory,
   regolith-i3-unclutter
