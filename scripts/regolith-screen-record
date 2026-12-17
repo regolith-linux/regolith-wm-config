@@ -16,7 +16,7 @@
 #
 # The recorder is wf-recorder on sway and ffmpeg's x11grab on X11; both
 # encode with libx264, or with libopenh264 where ffmpeg has no libx264
-# (Fedora's ffmpeg-free). Only the recorder process this script started (its
+# (Fedora's ffmpeg-free), or VP9 where that libopenh264 is Fedora's stub. Only the recorder process this script started (its
 # PID and start time are kept in the state file) is ever stopped; other
 # wf-recorder or ffmpeg processes are left alone, and a recorder that died is
 # not taken for a running recording.
@@ -324,29 +324,45 @@ wf_recorder_has() {
     [[ $WF_HELP =~ $1([^-a-z]|$) ]]
 }
 
+# True when ffmpeg's encoder $1 encodes a frame. Fedora's libopenh264.so can be
+# the noopenh264 stub (installed where Cisco's openh264 repository is off or
+# unreachable): ffmpeg still lists libopenh264, but it can't create an encoder.
+encodes() {
+    ffmpeg -hide_banner -loglevel error -f lavfi -i color=size=64x64:rate=1 \
+        -frames:v 1 -c:v "$1" -f null - </dev/null >/dev/null 2>&1
+}
+
 # Set WF_VIDEO and FF_VIDEO to the video encoder options of wf-recorder and
 # ffmpeg. The encoder is libx264 where ffmpeg has it (Debian, Ubuntu), else
-# libopenh264 (Fedora's ffmpeg-free has no libx264). wf-recorder links the
-# same libavcodec as ffmpeg, so ffmpeg's list of encoders holds for both.
-# With neither, libx264 stays and the recorder's error names it.
+# libopenh264 (Fedora's ffmpeg-free has no libx264) if it encodes, else VP9
+# (libvpx-vp9, in ffmpeg-free too; the file stays an MP4). wf-recorder links
+# the same libavcodec as ffmpeg, so ffmpeg's encoders hold for both. With
+# none of them, libx264 stays and the recorder's error names it.
 video_encoder() {
     local encoders
     [ -z "${FF_VIDEO+set}" ] || return 0
     encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null </dev/null)
-    if [[ ! $encoders =~ [[:space:]]libx264[[:space:]] &&
-        $encoders =~ [[:space:]]libopenh264[[:space:]] ]]; then
+    if [[ $encoders =~ [[:space:]]libx264[[:space:]] ]]; then
+        :
+    elif [[ $encoders =~ [[:space:]]libopenh264[[:space:]] ]] && encodes libopenh264; then
         # libopenh264 has no presets or tunings, and never holds frames
         # back. Its default rate control aims at a low bit rate that blurs
         # text; a constant quantizer (rc_mode off) keeps it sharp, as
         # libx264's default constant quality does.
         WF_VIDEO=(-c libopenh264 -x yuv420p -p rc_mode=off)
         FF_VIDEO=(-c:v libopenh264 -rc_mode off -pix_fmt yuv420p)
-    else
-        WF_VIDEO=(-c libx264 -x yuv420p -p preset=ultrafast)
-        # zerolatency: no frames held back in the encoder, so stopping
-        # has little left to encode.
-        FF_VIDEO=(-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p)
+        return 0
+    elif [[ $encoders =~ [[:space:]]libvpx-vp9[[:space:]] ]]; then
+        # Real-time VP9 at constant quality (crf with b=0) keeps up with
+        # the screen and keeps text sharp.
+        WF_VIDEO=(-c libvpx-vp9 -x yuv420p -p deadline=realtime -p cpu-used=8 -p row-mt=1 -p crf=32 -p b=0)
+        FF_VIDEO=(-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -crf 32 -b:v 0 -pix_fmt yuv420p)
+        return 0
     fi
+    WF_VIDEO=(-c libx264 -x yuv420p -p preset=ultrafast)
+    # zerolatency: no frames held back in the encoder, so stopping
+    # has little left to encode.
+    FF_VIDEO=(-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p)
 }
 
 # Fill RECORDER (an argument array) for the area, the file and the audio
