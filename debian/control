@@ -109,9 +109,17 @@ Description: Regolith i3 style
 Package: regolith-sway-default-style
 Architecture: any
 Depends: ${misc:Depends},
+  dconf-cli,
+  gir1.2-glib-2.0,
+  gsettings-desktop-schemas,
+  python3,
+  python3-gi,
+  trawlcat,
   regolith-wm-config
 Description: Regolith sway style
  Basic UI configuration for sway based on Regolith's default style.
+ Window titles and the bar grow with the Large Text setting, as in the X11
+ session.
 
 Package: regolith-i3-session
 Architecture: any
