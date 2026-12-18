@@ -1,1 +1,3 @@
+scripts/regolith-sway-text-scale     usr/bin
 usr/share/regolith/sway/config.d/40_default-style
+usr/share/regolith/sway/config.d/41_text_scale

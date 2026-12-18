@@ -78,8 +78,12 @@ install-regolith-i3-default-style:
 
 .PHONY: install-regolith-sway-default-style
 install-regolith-sway-default-style:
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-sway-text-scale "$(DESTDIR)/usr/bin/"
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/40_default-style "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
+	$(CP) usr/share/regolith/sway/config.d/41_text_scale "$(DESTDIR)/usr/share/regolith/sway/config.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-session

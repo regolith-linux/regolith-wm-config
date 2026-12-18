@@ -1,0 +1,5 @@
+# Grow window titles and the bar with Settings' Large Text
+# (org.gnome.desktop.interface text-scaling-factor), as the X11 session does
+# through Xft.dpi. One helper per sway: it puts the scaled fonts back itself
+# after each reload.
+exec --no-startup-id /usr/bin/regolith-sway-text-scale

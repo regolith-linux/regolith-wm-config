@@ -92,10 +92,18 @@ Basic UI configuration for i3 based on Regolith's default style.
 
 %package -n regolith-sway-default-style
 Summary:        Regolith sway style
+Requires:       dconf
+Requires:       glib2
+Requires:       gsettings-desktop-schemas
+Requires:       python3
+Requires:       python3-gobject
+Requires:       trawlcat
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-default-style
 Basic UI configuration for sway based on Regolith's default style.
+Window titles and the bar grow with the Large Text setting, as in the X11
+session.
 
 %package -n regolith-i3-session
 Summary:        Regolith Desktop i3 session keybindings
@@ -621,7 +629,9 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
+/usr/bin/regolith-sway-text-scale
 /usr/share/regolith/sway/config.d/40_default-style
+/usr/share/regolith/sway/config.d/41_text_scale
 
 %files -n regolith-i3-session
 %dir /usr/share/regolith

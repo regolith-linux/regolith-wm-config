@@ -1,0 +1,551 @@
+#!/usr/bin/python3 -s
+"""Grow the fonts sway draws itself with the Large Text setting.
+
+  regolith-sway-text-scale
+
+The X11 session follows org.gnome.desktop.interface text-scaling-factor
+through Xft.dpi, so Settings > Accessibility > Large Text makes window titles
+and the bar larger there. sway draws those fonts itself and ignores Xft.dpi;
+this helper, started once per sway session from 41_text_scale, keeps them
+at the configured sizes times the factor:
+
+  - the title font is the one the session's `font` directive sets
+    (`font pango:$wm.font`, from the gtk.font_name resource, Sans 13 by
+    default), read from the configuration because no IPC call reports it;
+  - each bar's font is the one get_bar_config reports for it after the
+    configuration was (re)loaded, so a bar of a user partial with its own
+    font is scaled from that font.
+
+The fonts are pushed when the helper starts, after each reload (which puts
+the configured fonts back), and when the factor changes. A description keeps
+its text and only its size changes: old size times the factor, rounded to
+two decimals, without trailing zeros, with a full stop in any locale. A
+description without a size is drawn by pango at 12 points, so the scaled
+size is appended to it. At factor 1.0 the configured descriptions are used
+as they are: the helper sends nothing when sway starts or reloads at 1.0,
+and puts them back when the factor returns to 1.0. A font set by hand with
+`swaymsg font ...` or `swaymsg bar <id> font ...` stays until the next
+factor change or reload. The helper never reloads sway.
+
+The factor is read through GSettings in the session's own environment, so
+the session's dconf profile applies. Values outside 0.5..3.0, which a raw
+`dconf write` can store, are clamped; a value of the wrong type is skipped
+with a warning and the previous factor stays. GSettings reports neither kind
+of value, only the default, so then the value dconf stores is read too. The
+setting is polled every quarter second rather than watched: dconf announces
+changes on the session bus, which may not be there yet when sway starts,
+while reading the database works without it. dconf is only asked when the
+GSettings value or the user database file changed.
+
+The helper exits when sway does, and does nothing when another instance is
+already attached to the same sway socket.
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+SCHEMA = "org.gnome.desktop.interface"
+KEY = "text-scaling-factor"
+LOWEST, HIGHEST = 0.5, 3.0
+POLL_SECONDS = 0.25
+# pango draws a description without a size at 12 points
+PANGO_DEFAULT_SIZE = Decimal(12)
+# The title font sway uses when the configuration sets none
+SWAY_DEFAULT_FONT = "monospace 10"
+
+# sway IPC message types
+RUN_COMMAND, SUBSCRIBE, GET_BAR_CONFIG, GET_VERSION, GET_CONFIG = 0, 2, 6, 7, 9
+EVENT_WORKSPACE, EVENT_SHUTDOWN = 0x80000000, 0x80000006
+MAGIC = b"i3-ipc"
+HEADER = struct.Struct("<6sII")
+
+# The size at the end of a pango font description: a number, maybe in px
+SIZE = re.compile(r"(?:^|(?<=[\s,]))(\d+(?:\.\d*)?|\.\d+)(px)?$")
+
+
+def warn(message):
+    print("regolith-sway-text-scale: " + message, file=sys.stderr, flush=True)
+
+
+# Font descriptions
+
+def format_size(size):
+    """A size rounded to two decimals, without trailing zeros or point."""
+    text = format(size.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def split_size(description):
+    """(text before the size, size, unit) of a description; size None without one."""
+    match = SIZE.search(description)
+    if not match:
+        return description, None, ""
+    return description[:match.start()], Decimal(match.group(1)), match.group(2) or ""
+
+
+def scale(description, factor):
+    """The description with its size multiplied by factor."""
+    head, size, unit = split_size(description)
+    scaled = format_size((PANGO_DEFAULT_SIZE if size is None else size)
+                         * Decimal(repr(factor)))
+    if size is None:
+        return description + " " + scaled
+    return head + scaled + unit
+
+
+def quote(text):
+    """One sway command argument, whatever commas or blanks it holds."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# sway IPC
+
+class Sway:
+    def __init__(self, path):
+        self.path = path
+        self.sock = self.connect()
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+        sock.settimeout(10)
+        sock.connect(self.path)
+        return sock
+
+    @staticmethod
+    def receive(sock):
+        def read(count):
+            data = bytearray()
+            while len(data) < count:
+                chunk = sock.recv(count - len(data))
+                if not chunk:
+                    raise EOFError("sway closed the IPC connection")
+                data.extend(chunk)
+            return bytes(data)
+
+        magic, length, kind = HEADER.unpack(read(HEADER.size))
+        if magic != MAGIC:
+            raise EOFError("not a sway IPC reply")
+        return kind, json.loads(read(length))
+
+    def send(self, kind, payload="", sock=None):
+        sock = sock or self.sock
+        data = payload.encode()
+        sock.sendall(HEADER.pack(MAGIC, len(data), kind) + data)
+        while True:
+            reply_kind, reply = self.receive(sock)
+            if reply_kind == kind:
+                return reply
+
+    def command(self, commands):
+        replies = self.send(RUN_COMMAND, ";".join(commands))
+        for command, reply in zip(commands, replies):
+            if not reply.get("success"):
+                warn(f"sway refused {command!r}: {reply.get('error', '')}")
+
+    def subscribe(self, events):
+        sock = self.connect()
+        if not self.send(SUBSCRIBE, json.dumps(events), sock).get("success"):
+            raise EOFError("sway refused the event subscription")
+        sock.settimeout(None)
+        return sock
+
+    def bar_fonts(self):
+        return {bar: self.send(GET_BAR_CONFIG, bar).get("font", "")
+                for bar in self.send(GET_BAR_CONFIG)}
+
+
+# The title font in the configuration
+
+def split_args(line):
+    """Split a command line on blanks outside quotes, as sway does."""
+    args, current, quote_char, escaped, started = [], [], None, False, False
+    for char in line:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            current.append(char)
+            escaped = True
+        elif quote_char:
+            current.append(char)
+            if char == quote_char:
+                quote_char = None
+        elif char in "\"'":
+            current.append(char)
+            quote_char = char
+            started = True
+        elif char.isspace():
+            if current or started:
+                args.append("".join(current))
+            current, started = [], False
+        else:
+            current.append(char)
+    if current or started:
+        args.append("".join(current))
+    return args
+
+
+def strip_quotes(arg):
+    if arg[:1] in ("'", '"'):
+        return "".join(char for char in arg if char not in "\"'")
+    return arg
+
+
+def resource(name):
+    """A trawl resource, or None when it has no value or trawl can't be reached."""
+    try:
+        result = subprocess.run(["trawlcat", name], capture_output=True, text=True,
+                                timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = result.stdout.rstrip("\n")
+    return value if result.returncode == 0 and value else None
+
+
+class Variable:
+    """A variable whose value is worked out the first time it is used: most
+    are never needed, and set_from_resource costs a trawl lookup."""
+
+    def __init__(self, compute):
+        self.compute = compute
+        self.value = None
+
+    def get(self):
+        if self.value is None:
+            self.value = self.compute()
+        return self.value
+
+
+def replace_variables(text, variables):
+    """Replace $variables as sway does: the longest name matching wins."""
+    if "$" not in text:
+        return text
+    names = sorted(variables, key=len, reverse=True)
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "$" and (i == 0 or text[i - 1] != "\\"):
+            name = next((name for name in names if text.startswith(name, i)), None)
+            if name:
+                out.append(variables[name].get())
+                i += len(name)
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def expand_words(word, directory):
+    """The paths an include line names: sway expands it like a shell word."""
+    if not any(char in word for char in "$`*?[~ \t"):
+        return [word]
+    try:
+        result = subprocess.run(
+            ["/bin/sh", "-c", 'eval "set -- $1" && printf "%s\\0" "$@"', "sh", word],
+            cwd=directory, capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        warn(f"cannot expand include {word!r}: {error}")
+        return []
+    return [path for path in os.fsdecode(result.stdout).split("\0") if path]
+
+
+class TitleFont:
+    """Follows a configuration the way sway reads it, for the last top-level
+    `font` directive."""
+
+    def __init__(self):
+        self.variables = {}
+        self.font = None
+        self.seen = set()
+
+    def read(self, text, path):
+        self.seen.add(os.path.realpath(path))
+        directory = os.path.dirname(path) or "."
+        depth = 0
+        for line in self.lines(text):
+            if line.endswith("{"):
+                depth += 1
+                continue
+            if line == "}":
+                depth = max(depth - 1, 0)
+                continue
+            if depth == 0:
+                self.run(split_args(line), directory)
+
+    @staticmethod
+    def lines(text):
+        pending = ""
+        for raw in text.splitlines():
+            line = pending + raw.strip()
+            if line.endswith("\\"):
+                pending = line[:-1]
+                continue
+            pending = ""
+            if line and not line.startswith("#"):
+                yield line
+        if pending:
+            yield pending
+
+    def run(self, argv, directory):
+        if not argv:
+            return
+        command, args = argv[0], argv[1:]
+        snapshot = dict(self.variables)
+        if command == "set" and len(args) >= 2:
+            values = args[1:]
+            self.variables[args[0]] = Variable(
+                lambda: " ".join(replace_variables(value, snapshot) for value in values))
+        elif command == "set_from_resource" and len(args) >= 2:
+            key, defaults = args[1], args[2:]
+
+            def lookup():
+                found = resource(replace_variables(key, snapshot))
+                if found is not None:
+                    return found
+                return " ".join(replace_variables(value, snapshot) for value in defaults)
+
+            self.variables[args[0]] = Variable(lookup)
+        elif command == "font" and args:
+            values = [strip_quotes(arg) for arg in args]
+            self.font = lambda: " ".join(replace_variables(value, snapshot)
+                                         for value in values)
+        elif command == "include" and args:
+            word = " ".join(replace_variables(strip_quotes(arg), snapshot) for arg in args)
+            for path in expand_words(word, directory):
+                path = os.path.join(directory, path)
+                if os.path.realpath(path) in self.seen:
+                    continue
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as stream:
+                        text = stream.read()
+                except OSError:
+                    continue
+                self.read(text, path)
+
+    def description(self):
+        font = self.font() if self.font else SWAY_DEFAULT_FONT
+        return font[len("pango:"):] if font.startswith("pango:") else font
+
+
+def title_base(sway):
+    """The title font description the loaded configuration sets."""
+    try:
+        path = sway.send(GET_VERSION).get("loaded_config_file_name") or ""
+        text = sway.send(GET_CONFIG).get("config", "")
+        reader = TitleFont()
+        reader.read(text, path or os.path.join(os.getcwd(), "config"))
+        return reader.description()
+    except (OSError, ValueError, RecursionError) as error:
+        warn(f"cannot read the title font from the configuration: {error}")
+        return None
+
+
+# The factor
+
+class Factor:
+    def __init__(self):
+        self.settings = None
+        self.key_path = None
+        self.seen = None
+        self.missing_warned = False
+
+    def connect(self):
+        if self.settings is not None:
+            return True
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio
+        except (ImportError, ValueError) as error:
+            if not self.missing_warned:
+                warn(f"cannot load Gio: {error}")
+                self.missing_warned = True
+            return False
+        source = Gio.SettingsSchemaSource.get_default()
+        schema = source.lookup(SCHEMA, True) if source else None
+        if schema is None or not schema.has_key(KEY):
+            if not self.missing_warned:
+                warn(f"the {SCHEMA} {KEY} setting is not installed yet; waiting for it")
+                self.missing_warned = True
+            return False
+        self.settings = Gio.Settings.new_full(schema, None, None)
+        self.key_path = (schema.get_path() or "") + KEY
+        return True
+
+    def raw(self):
+        """What dconf stores for the key: GSettings reports neither values out
+        of the schema's range nor values of the wrong type, only the default.
+        Returns a number, None when nothing is stored, or "" for a value that
+        is not a number."""
+        if not self.key_path or not shutil.which("dconf"):
+            return None
+        try:
+            result = subprocess.run(["dconf", "read", self.key_path], capture_output=True,
+                                    text=True, timeout=3, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        text = result.stdout.strip()
+        if result.returncode != 0 or not text:
+            return None
+        from gi.repository import GLib
+        try:
+            value = GLib.Variant.parse(None, text, None, None)
+        except GLib.Error:
+            return ""
+        return value.get_double() if value.is_of_type(GLib.VariantType("d")) else ""
+
+    def read(self):
+        """The factor when the setting changed since the last call, else None."""
+        if not self.connect():
+            return None
+        user = self.settings.get_user_value(KEY)
+        effective = self.settings.get_value(KEY)
+        view = (user.print_(True) if user is not None else None, effective.print_(True),
+                database_state())
+        if view == self.seen:
+            return None
+        self.seen = view
+        if user is not None:
+            value = user.get_double()
+        else:
+            value = self.raw()
+            if value == "":
+                warn(f"ignoring {SCHEMA} {KEY}: the stored value is not a number")
+                return None
+            if value is None:
+                value = effective.get_double()
+        return min(max(value, LOWEST), HIGHEST)
+
+
+def user_database():
+    """The file of the dconf user database the session's profile names."""
+    profile = os.environ.get("DCONF_PROFILE") or "user"
+    candidates = [profile] if "/" in profile else [
+        os.path.join(directory, "dconf/profile", profile)
+        for directory in ["/etc"] + (os.environ.get("XDG_DATA_DIRS")
+                                     or "/usr/local/share:/usr/share").split(":")]
+    name = "user"
+    for candidate in candidates:
+        try:
+            with open(candidate, encoding="utf-8") as stream:
+                lines = [line.strip() for line in stream]
+        except OSError:
+            continue
+        name = next((line[len("user-db:"):] for line in lines
+                     if line.startswith("user-db:")), None)
+        break
+    if not name:
+        return None
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(config, "dconf", name)
+
+
+USER_DATABASE = user_database()
+
+
+def database_state():
+    """Changes whenever dconf writes the user database, which it replaces."""
+    try:
+        info = os.stat(USER_DATABASE) if USER_DATABASE else None
+    except OSError:
+        return None
+    return info and (info.st_ino, info.st_mtime_ns, info.st_size)
+
+
+# The session
+
+class Scaler:
+    def __init__(self, sway):
+        self.sway = sway
+        self.factor = 1.0
+        self.title = None
+        self.bars = {}
+
+    def load_bases(self):
+        """Read the configured fonts, which a (re)load has just put in force."""
+        self.title = title_base(self.sway)
+        self.bars = self.sway.bar_fonts()
+
+    def apply(self):
+        commands = []
+        if self.title is not None and split_size(self.title)[1] is not None:
+            # sway refuses a title font without a size; keep its own then
+            commands.append("font " + quote("pango:" + self.font(self.title)))
+        for bar, font in self.bars.items():
+            commands.append(f"bar {quote(bar)} font " + quote("pango:" + self.font(font)))
+        if commands:
+            self.sway.command(commands)
+
+    def font(self, description):
+        return description if self.factor == 1.0 else scale(description, self.factor)
+
+    def update(self, factor):
+        if factor is not None and factor != self.factor:
+            self.factor = factor
+            self.apply()
+
+    def reloaded(self, factor):
+        self.load_bases()
+        if factor is not None:
+            self.factor = factor
+        if self.factor != 1.0:
+            self.apply()
+
+
+def single_instance(path):
+    """Hold a lock named after the sway socket; False when another helper has it."""
+    lock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+    try:
+        lock.bind("\0regolith-sway-text-scale:" + os.path.realpath(path))
+    except OSError:
+        return None
+    return lock
+
+
+def main():
+    path = os.environ.get("SWAYSOCK")
+    if not path:
+        warn("SWAYSOCK is not set; this helper runs in the sway session only")
+        return 1
+    lock = single_instance(path)
+    if lock is None:
+        return 0
+    try:
+        sway = Sway(path)
+        events = sway.subscribe(["workspace", "shutdown"])
+        factor = Factor()
+        scaler = Scaler(sway)
+        scaler.reloaded(factor.read())
+        next_poll = time.monotonic() + POLL_SECONDS
+        while True:
+            timeout = max(next_poll - time.monotonic(), 0)
+            if select.select([events], [], [], timeout)[0]:
+                kind, event = Sway.receive(events)
+                if kind == EVENT_SHUTDOWN:
+                    return 0
+                if kind == EVENT_WORKSPACE and event.get("change") == "reload":
+                    scaler.reloaded(factor.read())
+            if time.monotonic() >= next_poll:
+                scaler.update(factor.read())
+                next_poll = time.monotonic() + POLL_SECONDS
+    except (EOFError, ConnectionError):
+        return 0
+    except OSError as error:
+        warn(f"lost the sway connection: {error}")
+        return 0
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
