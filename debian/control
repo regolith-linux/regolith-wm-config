@@ -27,6 +27,7 @@ Homepage: https://github.com/regolith-linux/regolith-wm-config
 Package: regolith-wm-config
 Architecture: any
 Depends: ${misc:Depends},
+  libx11-6,
   python3,
   xdg-utils
 Recommends:

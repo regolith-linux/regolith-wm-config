@@ -72,6 +72,7 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	dh_auto_test $(GTKLOCK_MODULE)
 	bash tests/check-sway-volumectl.sh
 	bash tests/check-wm-partials.sh
+	python3 -B tests/check-binding-none.py
 	bash tests/check-sway-polkit-agent.sh
 	bash tests/check-compositor-stop-replaced.sh
 	bash tests/check-sway-clamshell-power.sh

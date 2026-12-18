@@ -18,6 +18,7 @@ BuildRequires:  libxml2
 BuildRequires:  python3-devel
 BuildRequires:  python3-gobject
 
+Requires:       libX11
 Requires:       python3
 Requires:       (xdg-utils and dbus-tools)
 Recommends:     regolith-wm-base-launchers

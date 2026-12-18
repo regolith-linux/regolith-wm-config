@@ -45,9 +45,26 @@ The include line splits the printed text on blanks and doesn't expand
 patterns in it. So a folder whose path has a blank in it is not used for the
 output file, and in the fallback a shipped partial with a blank in its name
 cannot be listed.
+
+A binding's key resource set to none switches the binding off. In i3, a
+wm.binding.* resource whose whole value is "none" (any letter case, blanks
+around it ignored), for example `wm.binding.terminal: none`, comments out
+every bindsym and bindcode line whose key combination uses the variable
+set_from_resource reads it into, in every partial in force and in every mode.
+Variables are taken as i3 resolves them before it parses a file: the last
+assignment wins, in the partials or else in the root configuration, even for
+lines above it. i3 has no unbind, and would otherwise report the key none as unknown and two
+such bindings as duplicates, with the error bar. Regolith's sway binds
+nothing for the key none by itself, so the sway partials are written as they
+are. The resources are read the way i3 reads them for set_from_resource,
+at every load; with no resource set to "none", or without a display, the
+partials are written unchanged.
 """
 
+import ctypes
 import os
+import re
+import socket
 import stat
 import sys
 import tempfile
@@ -73,6 +90,16 @@ FRAGMENT, SWITCH_OFF = "fragment", "switch-off"
 
 # The include line's expansion splits the command's output on these
 BLANKS = b" \t\n"
+
+# Bindings switched off with the key resource "none", in i3
+I3_ROOT_CONFIG = b"/etc/regolith/i3/config"
+KEY_RESOURCES = b"wm.binding."
+# i3 reads these keywords and variable names in any letter case.
+SET_FROM_RESOURCE = re.compile(
+    rb"[ \t]*set_from_resource[ \t]+(\$[^ \t\r\n]+)[ \t]+([^ \t\r\n]+)", re.IGNORECASE)
+SET = re.compile(rb"[ \t]*set[ \t]+(\$[^ \t\r\n]+)", re.IGNORECASE)
+BINDING = re.compile(
+    rb"[ \t]*bind(?:sym|code)(?:[ \t]+--[^ \t\r\n]*)*[ \t]+([^ \t\r\n]+)", re.IGNORECASE)
 
 
 def warn(message):
@@ -204,6 +231,146 @@ def render(partials):
     return b"".join(out)
 
 
+def x_resources(names):
+    """{name: value} for the X resources i3's set_from_resource would read.
+
+    i3 takes the RESOURCE_MANAGER property of the first screen, else
+    ~/.Xresources, else ~/.Xdefaults, then merges $XENVIRONMENT (or
+    ~/.Xdefaults-<host>) over it; Xlib's resource manager has the same files
+    and matching rules. libX11 is a dependency of this package. Values not
+    set are left out; without libX11 or a display the result is empty.
+    """
+    try:
+        xlib = ctypes.CDLL("libX11.so.6")
+    except OSError:
+        return {}
+
+    class Value(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("addr", ctypes.c_void_p)]
+
+    pointer, string = ctypes.c_void_p, ctypes.c_char_p
+    for name, result, args in (
+            ("XOpenDisplay", pointer, [string]),
+            ("XCloseDisplay", ctypes.c_int, [pointer]),
+            ("XResourceManagerString", string, [pointer]),
+            ("XrmInitialize", None, []),
+            ("XrmGetStringDatabase", pointer, [string]),
+            ("XrmGetFileDatabase", pointer, [string]),
+            ("XrmCombineFileDatabase", ctypes.c_int,
+             [string, ctypes.POINTER(pointer), ctypes.c_int]),
+            ("XrmGetResource", ctypes.c_int,
+             [pointer, string, string, ctypes.POINTER(string), ctypes.POINTER(Value)]),
+            ("XrmDestroyDatabase", None, [pointer])):
+        getattr(xlib, name).restype = result
+        getattr(xlib, name).argtypes = args
+
+    display = xlib.XOpenDisplay(None)
+    if not display:
+        return {}
+    try:
+        xlib.XrmInitialize()
+        manager = xlib.XResourceManagerString(display)
+    finally:
+        xlib.XCloseDisplay(display)
+    home = os.environb.get(b"HOME", b"")
+    database = pointer(xlib.XrmGetStringDatabase(manager) if manager is not None else None)
+    for fallback in (b".Xresources", b".Xdefaults"):
+        if not database and home:
+            database = pointer(xlib.XrmGetFileDatabase(os.path.join(home, fallback)))
+    environment = os.environb.get(b"XENVIRONMENT")
+    if environment is None and home:
+        environment = os.path.join(home, b".Xdefaults-" + os.fsencode(socket.gethostname()))
+    if environment:
+        xlib.XrmCombineFileDatabase(environment, ctypes.byref(database), 1)
+    if not database:
+        return {}
+    values = {}
+    try:
+        for name in names:
+            kind, value = string(), Value()
+            if xlib.XrmGetResource(database, name, name, ctypes.byref(kind),
+                                   ctypes.byref(value)) and value.addr:
+                values[name] = ctypes.string_at(value.addr)
+    finally:
+        xlib.XrmDestroyDatabase(database)
+    return values
+
+
+def logical_lines(contents):
+    """(physical lines, joined line) for each line as i3 reads it.
+
+    A line ending in a backslash goes on in the next one, without the
+    backslash and the newline; a comment doesn't go on. A carriage return
+    before the newline stops the backslash from counting, as in i3.
+    """
+    lines = contents.split(b"\n")
+    i = 0
+    while i < len(lines):
+        j = i
+        if not lines[i].lstrip().startswith(b"#"):
+            while j + 1 < len(lines) and lines[j].endswith(b"\\"):
+                j += 1
+        physical = lines[i:j + 1]
+        yield physical, b"".join(part[:-1] for part in physical[:-1]) + physical[-1]
+        i = j + 1
+
+
+def resource_variables(files):
+    """{variable: resource} for the variables a set_from_resource last set.
+
+    i3 resolves the variables of a file before parsing it: every set and
+    set_from_resource line of the file counts and the last one wins, also
+    for uses above it. An included file starts from the values the
+    including file ends with, so files are given in that order. Names are
+    compared in lower case, as i3 replaces them.
+    """
+    variables = {}
+    for contents in files:
+        for _, line in logical_lines(contents):
+            match = SET_FROM_RESOURCE.match(line)
+            if match:
+                variables[match.group(1).lower()] = match.group(2)
+            elif match := SET.match(line):
+                variables.pop(match.group(1).lower(), None)
+    return variables
+
+
+def without_none_bindings(partials, root_config, read_resources):
+    """partials with the bindings whose key resource is "none" commented out.
+
+    The partials are one file included by the root configuration, so a
+    binding in them sees a variable's last assignment in the partials, or
+    else its last assignment in the root configuration, wherever it stands.
+    A binding goes when any key of its combination is a variable whose last
+    assignment is set_from_resource of a wm.binding.* resource set to
+    "none". Without such a resource the same list is returned.
+    """
+    variables = resource_variables([root_config] + [c for _, c in partials])
+    names = sorted({name for name in variables.values() if name.startswith(KEY_RESOURCES)})
+    off = {name for name, value in read_resources(names).items()
+           if value.strip().lower() == b"none"}
+    if not off:
+        return partials
+
+    result = []
+    for path, contents in partials:
+        out = []
+        for physical, line in logical_lines(contents):
+            binding = BINDING.match(line)
+            resource = binding and next(
+                (variables[key.lower()] for key in binding.group(1).split(b"+")
+                 if variables.get(key.lower()) in off), None)
+            if not resource:
+                out.extend(physical)
+                continue
+            # One comment per physical line keeps the line numbers in i3's messages.
+            texts = [part.rstrip(b"\\") for part in physical]
+            out.append(b"# switched off, " + resource + b" is none: " + texts[0].lstrip())
+            out.extend(b"# " + text for text in texts[1:])
+        result.append((path, b"\n".join(out)))
+    return result
+
+
 def private_dir(base, sub):
     """base/sub, created owner-only, or None if unusable. base must exist."""
     if not base or not os.path.isabs(base) or not os.path.isdir(base):
@@ -243,7 +410,14 @@ def one_word(path):
 
 def write_partials(wm, shipped_dirs, user_dirs):
     """Write the partials in force and return the file's path, or None."""
-    data = render(effective_partials(shipped_dirs, user_dirs))
+    partials = effective_partials(shipped_dirs, user_dirs)
+    if wm == b"i3":
+        try:
+            partials = without_none_bindings(
+                partials, read_regular(I3_ROOT_CONFIG) or b"", x_resources)
+        except Exception as error:
+            warn(f"bindings set to none are left in: {error}")
+    data = render(partials)
     for variable, sub in OUTPUTS:
         directory = private_dir(os.environb.get(variable, b""), sub)
         if directory is None or not one_word(directory):
