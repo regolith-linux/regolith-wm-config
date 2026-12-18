@@ -7,13 +7,23 @@ License:        MIT
 URL:            https://github.com/regolith-linux/regolith-wm-config
 Source0:        %{name}-%{version}.tar.gz
 
-BuildArch:      noarch
-%global debug_package %{nil}
 BuildRequires:  make
+BuildRequires:  meson
+BuildRequires:  gcc
+BuildRequires:  dpkg-dev
+BuildRequires:  pkgconfig(gtk+-3.0)
+BuildRequires:  pkgconfig(json-glib-1.0)
+BuildRequires:  pam-devel
+BuildRequires:  wayland-devel
+BuildRequires:  pkgconfig(xkbcommon)
+BuildRequires:  pkgconfig(xkbregistry)
+BuildRequires:  ninja-build
+BuildRequires:  pkgconf-pkg-config
 BuildRequires:  dbus-daemon
 BuildRequires:  file
 BuildRequires:  glib2
 BuildRequires:  jq
+BuildRequires:  xkeyboard-config
 BuildRequires:  libxml2
 BuildRequires:  python3-devel
 BuildRequires:  python3-gobject
@@ -34,6 +44,7 @@ This is the wm config file for the Regolith desktop environment.
 
 %package -n regolith-i3-root-config
 Summary:        Regolith i3 root config file
+BuildArch:      noarch
 Requires:       i3
 Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-i3-dbus-activation
@@ -57,6 +68,7 @@ Basic UI configuration for i3 based on Regolith's default style.
 
 %package -n regolith-sway-root-config
 Summary:        Regolith sway root config file
+BuildArch:      noarch
 Requires:       sway-regolith
 Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-sway-dbus-activation
@@ -86,6 +98,7 @@ Basic UI configuration for sway based on Regolith's default style.
 
 %package -n regolith-i3-default-style
 Summary:        Regolith i3 style
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-i3-default-style
@@ -93,6 +106,7 @@ Basic UI configuration for i3 based on Regolith's default style.
 
 %package -n regolith-sway-default-style
 Summary:        Regolith sway style
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-default-style
@@ -100,6 +114,7 @@ Basic UI configuration for sway based on Regolith's default style.
 
 %package -n regolith-i3-session
 Summary:        Regolith Desktop i3 session keybindings
+BuildArch:      noarch
 Requires:       glib2
 Requires:       libnotify
 Requires:       regolith-wm-config
@@ -113,6 +128,7 @@ Regolith Desktop i3 session keybindings
 
 %package -n regolith-sway-session
 Summary:        Regolith Desktop sway session keybindings
+BuildArch:      noarch
 Requires:       jq
 Requires:       regolith-wm-config
 Conflicts:      regolith-powerd < 0.9.0
@@ -122,6 +138,7 @@ Regolith Desktop sway session keybindings
 
 %package -n regolith-wm-resize
 Summary:        Regolith Desktop resize keybindings
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-wm-resize
@@ -129,6 +146,7 @@ Regolith Desktop resize keybindings
 
 %package -n regolith-wm-screen-recording
 Summary:        Regolith Desktop screen recording keybindings
+BuildArch:      noarch
 Requires:       /usr/bin/ffmpeg
 Requires:       jq
 Requires:       libnotify
@@ -145,6 +163,7 @@ sessions. Recordings are saved to the Videos folder.
 
 %package -n regolith-wm-user-programs
 Summary:        Regolith Desktop custom user programs
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-wm-user-programs
@@ -152,6 +171,7 @@ Support for Regolith 1.x style user programs.
 
 %package -n regolith-wm-ftue
 Summary:        Help for new users
+BuildArch:      noarch
 Requires:       regolith-ftue
 Requires:       regolith-wm-config
 Requires:       ilia
@@ -161,6 +181,7 @@ Presents the keybindings view on first login.
 
 %package -n regolith-i3-compositor
 Summary:        Integration of compositor into i3
+BuildArch:      noarch
 Requires:       procps-ng
 Requires:       (regolith-compositor-picom-glx or regolith-compositor)
 
@@ -169,6 +190,7 @@ Launches a compositor for window effects.
 
 %package -n regolith-i3-unclutter
 Summary:        Hide the mouse cursor if not used
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       unclutter-xfixes
 
@@ -177,6 +199,7 @@ Launches unclutter upon start to hide mouse when not in use.
 
 %package -n regolith-i3-touchpad-gestures
 Summary:        Touchpad gestures for the Regolith i3 session
+BuildArch:      noarch
 Requires:       i3
 Requires:       libX11
 Requires:       libXi
@@ -192,6 +215,7 @@ session. Needs Xorg 21.1 or later with the libinput touchpad driver.
 
 %package -n regolith-i3-workspace-memory
 Summary:        Return workspaces to their monitor in i3
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       python3
 Requires:       python3-i3ipc
@@ -203,6 +227,7 @@ returns after sleep, undocking or suspend, as the sway session does.
 
 %package -n regolith-i3-rofi
 Summary:        Global menu system
+BuildArch:      noarch
 Requires:       rofi
 Requires:       regolith-wm-config
 Requires:       regolith-rofi-config
@@ -213,6 +238,7 @@ Legacy Rofi support
 
 %package -n regolith-i3-ilia
 Summary:        Desktop executor
+BuildArch:      noarch
 Requires:       ilia
 Requires:       regolith-wm-config
 Conflicts:      regolith-i3-rofi
@@ -223,6 +249,7 @@ windows with this utility.
 
 %package -n regolith-i3-dbus-activation
 Summary:        Regolith dbus activation
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       dbus-tools
 
@@ -231,6 +258,7 @@ Regolith dbus activation
 
 %package -n regolith-sway-ilia
 Summary:        Desktop executor
+BuildArch:      noarch
 Requires:       ilia
 Requires:       regolith-wm-config
 
@@ -240,6 +268,7 @@ windows with this utility.
 
 %package -n regolith-i3-rofication
 Summary:        Rofi based notifications
+BuildArch:      noarch
 Requires:       rofi
 Requires:       regolith-wm-config
 Requires:       regolith-rofication
@@ -250,6 +279,7 @@ Rofication keybindings for Rofi.
 
 %package -n regolith-wm-rofication-ilia
 Summary:        Rofi based notifications
+BuildArch:      noarch
 Requires:       ilia
 Requires:       regolith-wm-config
 Requires:       regolith-rofication
@@ -259,6 +289,7 @@ Rofication keybindings for ilia.
 
 %package -n regolith-i3-control-center-regolith
 Summary:        regolith and gnome integrations for system management
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       regolith-control-center
 Requires:       gnome-settings-daemon
@@ -272,6 +303,7 @@ Launch regolith settings app for system management.
 
 %package -n regolith-sway-control-center-regolith
 Summary:        regolith and gnome integrations for system management
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       regolith-control-center
 Requires:       gnome-settings-daemon
@@ -285,6 +317,7 @@ Launch regolith settings app for system management.
 
 %package -n regolith-sway-control-center-gnome
 Summary:        regolith and gnome integrations for system management
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       gnome-control-center
 Requires:       gnome-settings-daemon
@@ -297,6 +330,7 @@ Launch gnome settings app for system management.
 
 %package -n regolith-i3-control-center-gnome
 Summary:        gnome integrations for system management
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       gnome-control-center
 Requires:       gnome-settings-daemon
@@ -309,6 +343,7 @@ Launch gnome settings app for system management.
 
 %package -n regolith-i3-next-workspace
 Summary:        easy i3 workspace creation
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       childe >= 0.1.5
 
@@ -320,6 +355,7 @@ each workspace after the apps on it.
 
 %package -n regolith-sway-next-workspace
 Summary:        easy Sway workspace creation
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       childe >= 0.1.5
 
@@ -331,6 +367,7 @@ each workspace after the apps on it.
 
 %package -n regolith-wm-swap-focus
 Summary:        Navigate to last focused window
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       i3-swap-focus
 
@@ -339,6 +376,7 @@ Automatically swap back to the last window on any workspace.
 
 %package -n regolith-i3-i3xrocks
 Summary:        regolith default bar and status indicators
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       i3xrocks
 Requires:       regolith-i3xrocks-config
@@ -348,6 +386,7 @@ Status bar indicator integration.
 
 %package -n regolith-wm-networkmanager
 Summary:        nm-applet integration with wm
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       (mate-polkit or PolicyKit-authentication-agent)
 Requires:       network-manager-applet
@@ -357,6 +396,7 @@ Launches nm-applet at wm start.
 
 %package -n regolith-wm-base-launchers
 Summary:        Terminal and Browser launcher config
+BuildArch:      noarch
 Requires:       glib2
 Requires:       gtk3
 Requires:       libX11
@@ -372,6 +412,7 @@ where the desktop has no shortcut of its own on these keys.
 
 %package -n regolith-wm-workspace-config
 Summary:        Configuration for windows and workspaces
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-wm-workspace-config
@@ -379,6 +420,7 @@ Keybindings to navigate and manage windows and workspaces.
 
 %package -n regolith-wm-navigation
 Summary:        Configuration for navigation
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-wm-navigation
@@ -386,6 +428,7 @@ Keybindings for workspace navigation.
 
 %package -n regolith-sway-dbus-activation
 Summary:        Regolith dbus activation
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       dbus-tools
 
@@ -394,6 +437,7 @@ Regolith dbus activation
 
 %package -n regolith-sway-screensharing
 Summary:        Configuration for screensharing
+BuildArch:      noarch
 Requires:       xdg-desktop-portal
 Requires:       xdg-desktop-portal-wlr
 Requires:       regolith-wm-config
@@ -403,6 +447,7 @@ Configuration for screensharing
 
 %package -n regolith-sway-gsd
 Summary:        Configuration for providing functionality equivalent
+BuildArch:      noarch
 Requires:       regolith-inputd >= 0.3.0
 Requires:       regolith-powerd >= 0.3.0
 Requires:       regolith-displayd >= 0.3.0
@@ -413,6 +458,7 @@ to gnome-settings-daemon.
 
 %package -n regolith-sway-media-keys
 Summary:        Configuration for providing media key functionality
+BuildArch:      noarch
 Requires:       regolith-wm-quick-toggles = %{version}-%{release}
 Requires:       glib2
 Requires:       gtk3
@@ -427,6 +473,7 @@ Configuration for providing media key functionality
 
 %package -n regolith-sway-i3status-rs
 Summary:        Configuration for providing media key functionality
+BuildArch:      noarch
 Requires:       i3status-rs
 Requires:       regolith-wm-config
 
@@ -435,6 +482,7 @@ Configuration for providing media key functionality
 
 %package -n regolith-sway-background
 Summary:        Draw the Regolith wallpaper in sway
+BuildArch:      noarch
 Requires:       libxml2
 Requires:       glib2
 Requires:       file
@@ -453,6 +501,7 @@ own clock.
 
 %package -n regolith-i3-wallpaper-folder
 Summary:        Show a folder of pictures as the Regolith wallpaper in i3
+BuildArch:      noarch
 Requires:       gsettings-desktop-schemas
 Requires:       python3
 Requires:       python3-gobject
@@ -466,6 +515,7 @@ desktop background to its pictures in turn.
 
 %package -n regolith-wallpaper-cycle
 Summary:        Rotate the Regolith wallpaper through a folder or a slideshow
+BuildArch:      noarch
 Requires:       python3
 
 %description -n regolith-wallpaper-cycle
@@ -475,6 +525,7 @@ by regolith-sway-background and regolith-i3-wallpaper-folder.
 
 %package -n regolith-sway-polkit
 Summary:        Configuration for providing media key functionality
+BuildArch:      noarch
 Requires:       mate-polkit
 Requires:       regolith-wm-config
 Conflicts:      regolith-sway-polkit-xwayland
@@ -484,6 +535,7 @@ Configuration for providing media key functionality
 
 %package -n regolith-sway-polkit-xwayland
 Summary:        Configuration for providing media key functionality
+BuildArch:      noarch
 Requires:       mate-polkit
 Requires:       regolith-wm-config
 Conflicts:      regolith-sway-polkit
@@ -499,10 +551,15 @@ Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       rgb
 
 %description -n regolith-sway-gtklock
-Configuration for using gtklock as the default locker
+Locks the sway session with gtklock, in the look's colours, with the PAM
+conversation of the X11 unlock dialog: each question of the sign-in stack
+in its own words, its messages, and the account check. With two or more
+keyboard layouts, the unlock form shows the active one, as the X11 unlock
+dialog does, and a click on it switches to the next.
 
 %package -n regolith-sway-audio-idle-inhibit
 Summary:        transitional package for sway-audio-idle-inhibit
+BuildArch:      noarch
 Requires:       sway-audio-idle-inhibit >= 2.0.0
 
 %description -n regolith-sway-audio-idle-inhibit
@@ -513,6 +570,7 @@ the old partial without removing anything, and can be safely removed.
 
 %package -n regolith-unclutter-xfixes
 Summary:        transitional package for unclutter-xfixes
+BuildArch:      noarch
 Requires:       unclutter-xfixes
 
 %description -n regolith-unclutter-xfixes
@@ -523,6 +581,7 @@ old build without removing any package, and can be safely removed.
 
 %package -n regolith-sway-unclutter
 Summary:        Hide the mouse cursor if not used
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-unclutter
@@ -530,6 +589,7 @@ Launches unclutter upon start to hide mouse when not in use.
 
 %package -n regolith-i3-gaps
 Summary:        Configurations to increase or decrease gaps in i3
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-i3-gaps
@@ -537,6 +597,7 @@ Configurations to increase or decrease gaps in i3
 
 %package -n regolith-sway-gaps
 Summary:        Configurations to increase or decrease gaps in sway
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-gaps
@@ -544,6 +605,7 @@ Configurations to increase or decrease gaps in sway
 
 %package -n regolith-sway-clamshell
 Summary:        Configurations to control lid close behaviour
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-clamshell
@@ -551,6 +613,7 @@ Configurations to control lid close behaviour
 
 %package -n regolith-sway-kbd-layout
 Summary:        Keybindings to cycle between keyboard layotus
+BuildArch:      noarch
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-kbd-layout
@@ -558,6 +621,7 @@ Keybindings to cycle between keyboard layotus
 
 %package -n regolith-sway-grimshot
 Summary:        Enable window and screen captures
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       grimshot
 
@@ -566,6 +630,7 @@ Enable window and screen captures
 
 %package -n regolith-wm-quick-toggles
 Summary:        Quick toggle keys for i3 and sway
+BuildArch:      noarch
 Requires:       regolith-wm-config
 Requires:       glib2
 Requires:       (gtk3 and gobject-introspection)
@@ -587,7 +652,7 @@ sway the keyboard backlight.
 
 %build
 %set_build_flags
-%make_build -f fedora/Makefile build
+%make_build -f fedora/Makefile build MESON_FLAGS="--buildtype=plain"
 
 %check
 make -f fedora/Makefile check
@@ -875,9 +940,11 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/85_polkit_xwayland
 
 %files -n regolith-sway-gtklock
+%dir /usr/lib/regolith
 %dir /usr/share/regolith
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
+/usr/lib/regolith/gtklock
 /usr/bin/regolith-sway-gtklock
 /usr/share/regolith/sway/config.d/42_gtklock
 
@@ -935,5 +1002,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Wed Dec 09 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
