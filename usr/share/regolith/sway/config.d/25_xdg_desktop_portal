@@ -1,1 +1,5 @@
-exec systemctl start --user xdg-desktop-portal.service
+# Start the desktop portal in the user's service manager. A standalone
+# session (REGOLITH_SESSION_MODE=standalone, see
+# regolith-sway-publish-display-env) leaves the service manager alone; D-Bus
+# starts the portal on the session's own bus when an app first asks for it.
+exec [ "${REGOLITH_SESSION_MODE-}" = standalone ] || systemctl start --user xdg-desktop-portal.service

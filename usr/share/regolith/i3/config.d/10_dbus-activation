@@ -1,3 +1,13 @@
-exec --no-startup-id systemctl --user import-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK
-exec --no-startup-id hash dbus-update-activation-environment 2>/dev/null && \
-     dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY I3SOCK
+# Pass the display and the IPC socket to the user's service manager and to
+# services that D-Bus starts.
+#
+# regolith-session sets REGOLITH_SESSION_MODE=standalone in a session that
+# runs outside the user's systemd service manager and gnome-session, such as
+# a second session of a user who is already logged in. The service manager
+# belongs to the other session, so a standalone session leaves it alone and
+# updates only the activation environment of its own D-Bus bus.
+exec --no-startup-id [ "${REGOLITH_SESSION_MODE-}" = standalone ] || systemctl --user import-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK
+exec --no-startup-id [ "${REGOLITH_SESSION_MODE-}" = standalone ] || ( hash dbus-update-activation-environment 2>/dev/null && \
+     dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY I3SOCK )
+exec --no-startup-id [ "${REGOLITH_SESSION_MODE-}" != standalone ] || ( hash dbus-update-activation-environment 2>/dev/null && \
+     dbus-update-activation-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK )
