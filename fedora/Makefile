@@ -345,6 +345,8 @@ install-regolith-wallpaper-cycle: install-stage
 install-regolith-sway-polkit: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/85_polkit "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/systemd/user"
+	$(CP) usr/lib/systemd/user/regolith-sway-polkit-agent.service "$(DESTDIR)/usr/lib/systemd/user/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-sway-polkit-agent "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
@@ -353,6 +355,10 @@ install-regolith-sway-polkit: install-stage
 install-regolith-sway-polkit-xwayland: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/85_polkit_xwayland "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/systemd/user"
+	$(CP) usr/lib/systemd/user/regolith-sway-polkit-agent.service "$(DESTDIR)/usr/lib/systemd/user/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/systemd/user/regolith-sway-polkit-agent.service.d"
+	$(CP) usr/lib/systemd/user/regolith-sway-polkit-agent.service.d/xwayland.conf "$(DESTDIR)/usr/lib/systemd/user/regolith-sway-polkit-agent.service.d/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-sway-polkit-agent "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install

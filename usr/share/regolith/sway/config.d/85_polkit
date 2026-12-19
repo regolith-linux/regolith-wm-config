@@ -1,1 +1,1 @@
-exec regolith-sway-polkit-agent
+exec systemctl --user start regolith-sway-polkit-agent.service
