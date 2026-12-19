@@ -1,14 +1,14 @@
 #!/bin/sh
-# Start the MATE polkit authentication agent for the sway session.
+# Start the MATE polkit authentication agent for the sway session. The
+# regolith-sway-polkit-agent user service runs this, and starts the agent
+# again when it crashes.
 #
-# Its location differs between distributions: Debian and Ubuntu's
-# mate-polkit-bin add a mate-polkit command; the agent itself is in
-# /usr/libexec (Debian 12 and later, Ubuntu 24.04 and later, Fedora) or in
-# /usr/lib/<triplet>/polkit-mate (Ubuntu 22.04 and Mint 21). The first one
-# found is started; arguments are passed on.
-if command -v mate-polkit > /dev/null 2>&1; then
-  exec mate-polkit "$@"
-fi
+# The agent's location differs between distributions: /usr/libexec (Debian 12
+# and later, Ubuntu 24.04 and later, Fedora) or /usr/lib/<triplet>/polkit-mate
+# (Ubuntu 22.04 and Mint 21). The first one found replaces this script, so
+# that systemd watches the agent itself; arguments are passed on. Debian and
+# Ubuntu's mate-polkit command is not used: it starts the agent in the
+# background and exits at once, and systemd would stop the agent with it.
 for agent in /usr/libexec/polkit-mate-authentication-agent-1 \
              /usr/lib/*/polkit-mate/polkit-mate-authentication-agent-1; do
   if [ -x "$agent" ]; then

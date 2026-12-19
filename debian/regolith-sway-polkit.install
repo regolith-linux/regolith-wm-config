@@ -1,2 +1,3 @@
 usr/share/regolith/sway/config.d/85_polkit
+usr/lib/systemd/user/regolith-sway-polkit-agent.service
 scripts/regolith-sway-polkit-agent usr/bin

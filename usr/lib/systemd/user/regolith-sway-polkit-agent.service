@@ -1,0 +1,21 @@
+[Unit]
+Description=MATE polkit authentication agent for Regolith on Wayland
+Documentation=https://github.com/regolith-linux/regolith-wm-config
+# The sway partial 85_polkit (or 85_polkit_xwayland) starts this unit. Before
+# it reports sway ready, the session imports WAYLAND_DISPLAY and DISPLAY into
+# the user manager (regolith-sway-publish-display-env), so wait for that.
+# Ordering after sway also stops the agent before sway at logout; PartOf=
+# stops it with the Wayland session.
+After=regolith-wayland.service
+PartOf=regolith-wayland.target
+# An agent that keeps failing, for example because another agent is already
+# registered for the session, is given up after 5 starts within 30 seconds
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Slice=session.slice
+ExecStart=/usr/bin/regolith-sway-polkit-agent
+# Start the agent again when it crashes or exits with an error
+Restart=on-failure
+RestartSec=2

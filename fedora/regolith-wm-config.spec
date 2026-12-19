@@ -27,6 +27,7 @@ BuildRequires:  xkeyboard-config
 BuildRequires:  libxml2
 BuildRequires:  python3-devel
 BuildRequires:  python3-gobject
+BuildRequires:  systemd
 
 Requires:       libX11
 Requires:       python3
@@ -930,13 +931,16 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-sway-polkit-agent
+/usr/lib/systemd/user/regolith-sway-polkit-agent.service
 /usr/share/regolith/sway/config.d/85_polkit
 
 %files -n regolith-sway-polkit-xwayland
 %dir /usr/share/regolith
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
+/usr/lib/systemd/user/regolith-sway-polkit-agent.service.d
 /usr/bin/regolith-sway-polkit-agent
+/usr/lib/systemd/user/regolith-sway-polkit-agent.service
 /usr/share/regolith/sway/config.d/85_polkit_xwayland
 
 %files -n regolith-sway-gtklock
