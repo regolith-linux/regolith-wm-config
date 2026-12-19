@@ -1,0 +1,13 @@
+###############################################################################
+# Floating Window Size
+###############################################################################
+# Keep floating windows inside the output they are on: a dialog or window
+# larger than its workspace's usable area (the output minus bars) is shrunk
+# and centred when it opens or floats, when it lands on another output and
+# when its output shrinks or goes away. wm.floatingwindow.max_size sets a
+# smaller cap, as "<w> x <h>" in pixels or whole percentages of the usable
+# area (e.g. "90% x 80%"); "none" leaves floating windows alone.
+# exec_always starts the helper again with the current value when i3
+# restarts or sway reloads; the new helper replaces the running one.
+set_from_resource $wm.floatingwindow.max_size wm.floatingwindow.max_size 100% x 100%
+exec_always --no-startup-id regolith-wm-floating-fit '$wm.floatingwindow.max_size'
