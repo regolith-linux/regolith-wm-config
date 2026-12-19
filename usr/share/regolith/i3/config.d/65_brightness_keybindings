@@ -5,17 +5,17 @@
 # focused workspace) by wm.media.brightness.step percent: the built-in panel
 # through its backlight, an external screen over DDC/CI. Other screens are
 # left as they are. The new level shows in GNOME Flashback's OSD, as in the
-# sway session (65_media_keybindings). Screens whose model name or serial
-# number is in wm.media.brightness.ddc.exclude (comma-separated) are never
-# changed. GNOME Flashback doesn't handle these keys.
+# sway session (65_media_keybindings). GNOME Flashback doesn't handle these
+# keys.
 #
-# The service started here (regolith-brightnessd) drives the displays; the
-# keys hand it their presses. i3 would end the command at a comma in the
-# opt-out list, so the command is quoted.
+# rwm's brightness module, switched on by
+# /usr/share/regolith/rwm/conf.d/65_brightness_keybindings.toml, sees the
+# presses as binding events, so no process starts per press. Screens to leave
+# alone go in its ddc_exclude list (see that file). exec_always, so that an i3
+# restart starts the daemon if it isn't running; a second daemon exits at
+# once.
+exec_always --no-startup-id exec rwm daemon
 
 set_from_resource $wm.media.brightness.step wm.media.brightness.step 5
-set_from_resource $wm.media.brightness.ddc.exclude wm.media.brightness.ddc.exclude
-exec --no-startup-id "regolith-brightnessd --step $wm.media.brightness.step --exclude '$wm.media.brightness.ddc.exclude'"
-
-bindsym XF86MonBrightnessUp exec --no-startup-id regolith-brightness up
-bindsym XF86MonBrightnessDown exec --no-startup-id regolith-brightness down
+bindsym XF86MonBrightnessUp nop rwm brightness up $wm.media.brightness.step
+bindsym XF86MonBrightnessDown nop rwm brightness down $wm.media.brightness.step
