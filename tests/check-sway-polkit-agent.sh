@@ -1,13 +1,17 @@
 #!/bin/bash
-# Check that both polkit partials start regolith-sway-polkit-agent, that both
-# polkit packages ship it, and which agent it starts for each distribution's
-# layout. The agent paths are moved under a scratch folder in a copy of the
-# script. Run from the top of the source tree (debian/rules runs it at build
-# time).
+# Check the sway session's polkit agent: both polkit partials start the
+# regolith-sway-polkit-agent user service, both polkit packages ship it,
+# systemd accepts the unit (with and without the XWayland drop-in), and which
+# agent regolith-sway-polkit-agent starts for each distribution's layout. The
+# agent paths are moved under a scratch folder in a copy of the script. Run
+# from the top of the source tree (debian/rules runs it at build time).
 set -eu
 
 SCRIPT=$PWD/scripts/regolith-sway-polkit-agent
 SWAY=$PWD/usr/share/regolith/sway/config.d
+UNIT_NAME=regolith-sway-polkit-agent.service
+UNIT=$PWD/usr/lib/systemd/user/$UNIT_NAME
+DROPIN=$PWD/usr/lib/systemd/user/$UNIT_NAME.d/xwayland.conf
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 status=0
@@ -17,22 +21,99 @@ fail() { echo "FAIL: $1" >&2; status=1; }
 
 # -- the partials and the packages
 
-for line in "85_polkit:exec regolith-sway-polkit-agent" \
-            "85_polkit_xwayland:exec env GDK_BACKEND=x11 regolith-sway-polkit-agent"; do
-    partial=${line%%:*}
-    if [ "$(grep -v '^[[:space:]]*\(#\|$\)' "$SWAY/$partial")" = "${line#*:}" ]; then
-        pass "$partial starts the agent through regolith-sway-polkit-agent"
+START="exec systemctl --user start $UNIT_NAME"
+for partial in 85_polkit 85_polkit_xwayland; do
+    if [ "$(grep -v '^[[:space:]]*\(#\|$\)' "$SWAY/$partial")" = "$START" ]; then
+        pass "$partial starts the agent's user service"
     else
-        fail "$partial: expected only \"${line#*:}\", found: $(cat "$SWAY/$partial")"
+        fail "$partial: expected only \"$START\", found: $(cat "$SWAY/$partial")"
     fi
 done
 for package in regolith-sway-polkit regolith-sway-polkit-xwayland; do
-    if grep -qxE 'scripts/regolith-sway-polkit-agent[[:space:]]+usr/bin' "debian/$package.install"; then
-        pass "$package ships regolith-sway-polkit-agent"
+    for line in "usr/lib/systemd/user/$UNIT_NAME" \
+                "scripts/regolith-sway-polkit-agent[[:space:]]+usr/bin"; do
+        if grep -qxE "$line" "debian/$package.install"; then
+            pass "$package ships ${line%%\[*}"
+        else
+            fail "$package does not ship ${line%%\[*}"
+        fi
+    done
+done
+if grep -qxF "usr/lib/systemd/user/$UNIT_NAME.d/xwayland.conf" debian/regolith-sway-polkit-xwayland.install \
+    && ! grep -qF "$UNIT_NAME.d" debian/regolith-sway-polkit.install; then
+    pass "only regolith-sway-polkit-xwayland ships the XWayland drop-in"
+else
+    fail "the XWayland drop-in must be in regolith-sway-polkit-xwayland.install only"
+fi
+
+# -- the unit
+
+# has FILE SECTION LINE: LINE is in [SECTION] of FILE
+has() {
+    sed -n "/^\[$2\]\$/,/^\[/p" "$1" | grep -qxF "$3"
+}
+for spec in "Unit:After=regolith-wayland.service" \
+            "Unit:PartOf=regolith-wayland.target" \
+            "Unit:StartLimitIntervalSec=30" \
+            "Unit:StartLimitBurst=5" \
+            "Service:ExecStart=/usr/bin/regolith-sway-polkit-agent" \
+            "Service:Restart=on-failure" \
+            "Service:RestartSec=2"; do
+    if has "$UNIT" "${spec%%:*}" "${spec#*:}"; then
+        pass "the unit has ${spec#*:} in [${spec%%:*}]"
     else
-        fail "$package does not ship regolith-sway-polkit-agent"
+        fail "the unit lacks ${spec#*:} in [${spec%%:*}]"
     fi
 done
+if grep -q '^\[Install\]' "$UNIT"; then
+    fail "the unit has an [Install] section: the partials start it, nothing enables it"
+else
+    pass "the unit has no [Install] section"
+fi
+if has "$DROPIN" Service "Environment=GDK_BACKEND=x11" \
+    && [ "$(grep -cv '^[[:space:]]*\(#\|$\)' "$DROPIN")" = 2 ]; then
+    pass "the XWayland drop-in only sets GDK_BACKEND=x11"
+else
+    fail "the XWayland drop-in should only set GDK_BACKEND=x11: $(cat "$DROPIN")"
+fi
+
+# systemd-analyze verify on copies of the unit whose ExecStart is the script
+# in this tree. It exits 0 on unknown keys and bad values, so any line about
+# the unit or its drop-in is a failure too (lines about the system's own user
+# units are not). The drop-in is read from the unit's folder.
+verify() { # NAME FOLDER
+    local rc=0 out
+    out=$(XDG_RUNTIME_DIR=$WORK/run systemd-analyze --user verify --man=no \
+          "$2/$UNIT_NAME" 2>&1) || rc=$?
+    out=$(printf '%s\n' "$out" | grep -F "$UNIT_NAME" || true)
+    if [ "$rc" = 0 ] && [ -z "$out" ]; then
+        pass "systemd-analyze --user verify: $1"
+    else
+        fail "systemd-analyze --user verify: $1: status $rc: $out"
+    fi
+}
+mkdir -p "$WORK/run" "$WORK/plain" "$WORK/xwayland/$UNIT_NAME.d"
+chmod 700 "$WORK/run"
+for dir in plain xwayland; do
+    sed "s|^ExecStart=/usr/bin/regolith-sway-polkit-agent\$|ExecStart=$SCRIPT|" \
+        "$UNIT" > "$WORK/$dir/$UNIT_NAME"
+done
+cp "$DROPIN" "$WORK/xwayland/$UNIT_NAME.d/"
+if ! grep -qxF "ExecStart=$SCRIPT" "$WORK/plain/$UNIT_NAME"; then
+    fail "the unit's ExecStart is not the one this check expects"
+elif ! command -v systemd-analyze > /dev/null; then
+    fail "systemd-analyze is missing (Build-Depends: systemd)"
+else
+    verify "the unit (regolith-sway-polkit)" "$WORK/plain"
+    verify "the unit and its drop-in (regolith-sway-polkit-xwayland)" "$WORK/xwayland"
+    if XDG_RUNTIME_DIR=$WORK/run SYSTEMD_LOG_LEVEL=debug systemd-analyze --user verify \
+        --man=no "$WORK/xwayland/$UNIT_NAME" 2>&1 \
+        | grep -qF "DropIn Path: $WORK/xwayland/$UNIT_NAME.d/xwayland.conf"; then
+        pass "systemd reads the XWayland drop-in for the unit"
+    else
+        fail "systemd does not read the XWayland drop-in for the unit"
+    fi
+fi
 
 # -- which agent starts
 
@@ -73,19 +154,24 @@ MISSING="regolith-sway-polkit-agent: the MATE polkit agent is not installed"
 
 mkdir -p "$WORK/bin"
 stub "$SHIM" "$LIBEXEC"
-expect "Debian and Ubuntu (mate-polkit on PATH): mate-polkit, with the arguments" \
-    0 "$SHIM --one two words"
+expect "Debian and Ubuntu (mate-polkit on PATH too): the agent itself, with the arguments" \
+    0 "$LIBEXEC --one two words"
 stub "$LIBEXEC"
 expect "Fedora (agent in /usr/libexec only): that agent, with the arguments" \
     0 "$LIBEXEC --one two words"
 stub "$TRIPLET"
 expect "Ubuntu 22.04 and Mint 21 (agent under /usr/lib/<triplet>): that agent" \
     0 "$TRIPLET --one two words"
+stub "$SHIM" "$TRIPLET"
+expect "Ubuntu 22.04 with mate-polkit on PATH: the agent under /usr/lib/<triplet>" \
+    0 "$TRIPLET --one two words"
 stub "$TRIPLET"
 mkdir -p "${LIBEXEC%/*}"
 touch "$LIBEXEC"
 expect "a non-executable /usr/libexec file is passed over" \
     0 "$TRIPLET --one two words"
+stub "$SHIM"
+expect "only mate-polkit, which would leave the agent in the background: refused" 1 ""
 mkdir -p "${LIBEXEC%/*}"
 touch "$LIBEXEC"
 expect "only a non-executable file: refused" 1 ""
@@ -98,6 +184,18 @@ if [ "$rc" = 1 ] && [ "$(cat "$WORK/err")" = "$MISSING" ]; then
     pass "no agent installed: one line on stderr"
 else
     fail "no agent installed: expected status 1 and \"$MISSING\", got $rc and \"$(cat "$WORK/err")\""
+fi
+
+# the agent replaces the script (exec), so that systemd watches the agent
+# itself: the stub agent prints its process ID, which is the script's
+mkdir -p "${LIBEXEC%/*}"
+printf '#!/bin/sh\necho "$$"\n' > "$LIBEXEC"
+chmod +x "$LIBEXEC"
+pids=$(PATH=$WORK/bin /bin/sh -c 'echo "$$"; exec /bin/sh "$0"' "$WORK/agent")
+if [ "$(printf '%s\n' "$pids" | sort -u | wc -l)" = 1 ] && [ "$(printf '%s\n' "$pids" | wc -l)" = 2 ]; then
+    pass "the agent replaces the script, in the same process"
+else
+    fail "the agent runs in another process than the script: $(printf "%s " "$pids")"
 fi
 
 exit $status
