@@ -63,6 +63,7 @@ Recommends:     regolith-i3-session
 Recommends:     regolith-i3-touchpad-gestures
 Recommends:     regolith-i3-workspace-memory
 Recommends:     regolith-i3-unclutter
+Suggests:       regolith-wm-text-pickers
 
 %description -n regolith-i3-root-config
 Basic UI configuration for i3 based on Regolith's default style.
@@ -93,6 +94,7 @@ Recommends:     regolith-sway-session
 Recommends:     regolith-sway-touchpad-gestures
 Recommends:     regolith-sway-unclutter
 Recommends:     regolith-wm-screen-recording
+Suggests:       regolith-wm-text-pickers
 
 %description -n regolith-sway-root-config
 Basic UI configuration for sway based on Regolith's default style.
@@ -629,6 +631,22 @@ Requires:       grimshot
 %description -n regolith-sway-grimshot
 Enable window and screen captures
 
+%package -n regolith-wm-text-pickers
+Summary:        Clipboard history and emoji picker
+BuildArch:      noarch
+Requires:       ilia
+Requires:       regolith-wm-config
+Requires:       rwm >= 0.1.0
+Requires:       unicode-emoji
+
+%description -n regolith-wm-text-pickers
+Keeps a history of the text and images copied in the i3 and sway sessions,
+keeps the clipboard content when the application that copied it exits, and
+picks clipboard history entries and emojis through ilia: Super+Ctrl+v picks
+from the history, Super+Ctrl+Shift+v deletes an entry, Super+Ctrl+Shift+Delete
+clears it and Super+Ctrl+e picks an emoji. rwm's clipboard module records the
+copies.
+
 %package -n regolith-wm-quick-toggles
 Summary:        Quick toggle keys for i3 and sway
 BuildArch:      noarch
@@ -993,6 +1011,14 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/80_grimshot
 
+%files -n regolith-wm-text-pickers
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+/usr/share/doc/regolith-wm-text-pickers
+/usr/share/regolith/rwm
+/usr/share/regolith/common/config.d/83_text_pickers
+
 %files -n regolith-wm-quick-toggles
 %dir /usr/lib/regolith
 %dir /usr/share/regolith
@@ -1006,5 +1032,5 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
 
 %changelog
-* Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
+* Sat Dec 19 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
 - Initial Fedora packaging generated from debian/ (Regolith Fedora POC)
