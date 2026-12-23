@@ -18,6 +18,11 @@
 #     property. Two monitors of the same model are told apart by their serial
 #     numbers, and a monitor that comes back on another connector is still
 #     recognised. Outputs without an EDID are identified by connector name.
+#     Monitors whose EDIDs are byte-identical (same model, same or no serial)
+#     can only be told apart by their connector: once an EDID has been seen
+#     on two outputs at the same time, it is qualified by the connector for
+#     the rest of the session, so a monitor keeps its identity when its twin
+#     goes away or comes back.
 #   - Every workspace remembers the monitors it lived on, most preferred
 #     first. A workspace that i3 moves off a vanished monitor adds its new
 #     monitor at the end of its list; a workspace that the user moves between
@@ -110,19 +115,16 @@ def describe_edid(edid):
 
 
 def monitor_identities(output_names):
-    """Return {output name: monitor identity} for the active outputs."""
+    """Return {output name: monitor identity} for the active outputs.
+
+    Monitors with byte-identical EDIDs get the same identity here;
+    WorkspaceMemory.identify() tells them apart.
+    """
     edids = read_edids(output_names)
-    identities = {
+    return {
         name: describe_edid(edids[name]) if name in edids else f"output:{name}"
         for name in output_names
     }
-    # Monitors with byte-identical EDIDs cannot be told apart by it; add the
-    # connector so they at least keep their own workspaces while connected.
-    counts = Counter(identities.values())
-    for name, identity in identities.items():
-        if counts[identity] > 1:
-            identities[name] = f"{identity}@{name}"
-    return identities
 
 
 def tokenize(line):
@@ -209,6 +211,15 @@ class Layout:
         if self.focus == ("workspace", old):
             self.focus = ("workspace", new)
 
+    def rename_monitors(self, renames):
+        """Rename monitor identities, given {old identity: new identity}."""
+        self.outputs = {renames.get(monitor, monitor): name
+                        for monitor, name in self.outputs.items()}
+        self.placement = {ws: renames.get(monitor, monitor)
+                          for ws, monitor in self.placement.items()}
+        self.visible = {renames.get(monitor, monitor): ws
+                        for monitor, ws in self.visible.items()}
+
 
 class WorkspaceMemory:
     """Where every workspace belongs, learned from the changes i3 reports."""
@@ -226,6 +237,10 @@ class WorkspaceMemory:
         self.focus_before = None
         self.layout = None
         self._identities = {}
+        # EDID identities seen on two outputs at the same time.
+        self._shared = set()
+        # monitor identity -> the output it is on, or was last seen on
+        self._last_output = {}
 
     def attach(self, i3):
         """Continue with a new connection, after an i3 restart."""
@@ -239,8 +254,54 @@ class WorkspaceMemory:
         names = sorted(o.name for o in tree.nodes
                        if o.type == "output" and not o.name.startswith("__"))
         if refresh_identities or names != sorted(self._identities):
-            self._identities = monitor_identities(names)
+            self._identities = self.identify(names)
         return Layout(tree, self._identities)
+
+    def identify(self, names):
+        """Return {output name: monitor identity}, telling twins apart.
+
+        Monitors with byte-identical EDIDs can only be told apart by their
+        connector. Once an EDID has been seen on two outputs at the same
+        time, it never identifies a monitor by itself again, or a twin would
+        change identity, and lose its workspaces and what it shows, whenever
+        the other one comes or goes. Whatever was remembered under the bare
+        identity moves to the connector that monitor is on, or was last seen
+        on, so nothing the user did before is undone.
+        """
+        identities = monitor_identities(names)
+        counts = Counter(identities.values())
+        shared = {identity for identity, count in counts.items() if count > 1}
+        renames = {}
+        for identity in sorted(shared - self._shared):
+            log.info("monitors with the same EDID %s, telling them apart by "
+                     "connector", identity)
+            if identity in self._last_output:
+                renames[identity] = f"{identity}@{self._last_output[identity]}"
+        self._shared |= shared
+        if renames:
+            self.rename_monitors(renames)
+        identities = {
+            name: f"{identity}@{name}" if identity in self._shared else identity
+            for name, identity in identities.items()
+        }
+        self._last_output.update(
+            (identity, name) for name, identity in identities.items())
+        return identities
+
+    def rename_monitors(self, renames):
+        """Carry what is remembered about monitors over to new identities."""
+        for name, homes in self.homes.items():
+            self.homes[name] = [renames.get(monitor, monitor)
+                                for monitor in homes]
+        self.departures = {
+            renames.get(monitor, monitor): {
+                renames.get(other, other): ws for other, ws in visible.items()}
+            for monitor, visible in self.departures.items()
+        }
+        self._last_output = {renames.get(monitor, monitor): name
+                             for monitor, name in self._last_output.items()}
+        if self.layout is not None:
+            self.layout.rename_monitors(renames)
 
     def update(self, refresh_identities=False):
         """Bring the memory up to date with i3, and restore what returned.
