@@ -6,6 +6,12 @@ set_from_resource $wm.xwayland.mode wm.xwayland.mode force
 xwayland $wm.xwayland.mode
 exec [ "$wm.xwayland.mode" = force ] && [ -n "${DISPLAY-}" ] && systemctl --user import-environment DISPLAY && systemctl --user start gnome-session-x11-services-ready.target
 
+# Large Text: start with the title and bar fonts scaled by GNOME's text
+# scaling factor, as i3 starts after gsd-xsettings has published Xft.dpi in
+# the X11 session. regolith-inputd follows later changes. sway keeps the
+# factor across reloads.
+exec swaymsg font_scale "$(gsettings get org.gnome.desktop.interface text-scaling-factor)"
+
 # A reload resets the outputs to the sway configuration, so have kanshi
 # re-apply its profile. Reload it rather than restart it: quick successive
 # reloads would otherwise hit its start limit.
