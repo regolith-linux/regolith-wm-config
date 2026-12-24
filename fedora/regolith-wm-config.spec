@@ -190,13 +190,18 @@ Requires:       (regolith-compositor-picom-glx or regolith-compositor)
 Launches a compositor for window effects.
 
 %package -n regolith-i3-unclutter
-Summary:        Hide the mouse cursor if not used
+Summary:        Hide the mouse cursor while typing or if not used
 BuildArch:      noarch
 Requires:       regolith-wm-config
-Requires:       unclutter-xfixes
+Requires:       rwm >= 0.1.0
+Recommends:     unclutter-xfixes
 
 %description -n regolith-i3-unclutter
-Launches unclutter upon start to hide mouse when not in use.
+Hides the mouse pointer as soon as a key is pressed and when it is not used
+for a while, with the same Xresources as regolith-sway-unclutter in the sway
+session. rwm's hide-pointer module does the hiding. wm.program.unclutter can
+name another pointer hider to run instead, such as unclutter from
+unclutter-xfixes.
 
 %package -n regolith-i3-touchpad-gestures
 Summary:        Touchpad gestures for the Regolith i3 session
@@ -744,6 +749,7 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/i3
 %dir /usr/share/regolith/i3/config.d
+/usr/share/regolith/rwm
 /usr/share/regolith/i3/config.d/86_unclutter
 
 %files -n regolith-i3-touchpad-gestures
