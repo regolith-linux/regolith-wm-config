@@ -14,6 +14,12 @@
 #     leaves uncovered. Colours can be anything GNOME accepts: #RGB,
 #     #RRGGBB, #RRRGGGBBB, #RRRRGGGGBBBB, rgb(), rgba() or a colour name.
 #
+# An application can also set the lock screen's background in
+# org.gnome.desktop.screensaver (picture-uri, picture-options, the colours
+# and color-shading-type), as X11 shows it. The newest change wins: an
+# application's choice made while sway runs is shown instead of the
+# resources until the resources change, also after a reload or a new login.
+#
 # This script is for gtklock only (--background and --style are gtklock's
 # options). It is the default of wm.program.lock_sway, set in 42_gtklock,
 # and of the lid close script's lock, and it ships with that partial in the
@@ -310,6 +316,21 @@ primary=$(resource regolith.lockscreen.wallpaper.color.primary)
 secondary=$(resource regolith.lockscreen.wallpaper.color.secondary)
 shading=$(resource regolith.lockscreen.wallpaper.color.shading.type)
 
+# An application's choice in org.gnome.desktop.screensaver, which X11 shows,
+# when it is newer than the resources (regolith-sway-follow-background, from
+# the sway background package, keeps track of it): its picture, placement
+# and colours, placed and drawn as the resources are
+helper=${BASH_SOURCE[0]%/*}/regolith-sway-follow-background
+[[ -f $helper ]] || helper=$(command -v regolith-sway-follow-background) || helper=
+choice=() app=
+if [[ -n $helper ]]; then
+  mapfile -t -d '' choice < <(python3 "$helper" choice lockscreen 2> /dev/null)
+fi
+if [[ ${choice[0]-} == app ]]; then
+  app=1 wallpaper=${choice[1]-} options=${choice[3]-}
+  primary=${choice[4]-} secondary=${choice[5]-} shading=${choice[6]-}
+fi
+
 if clock_formats; then
   ini=$(gtklock_ini) || ini=
   if ! grep -qs '^[[:space:]]*date-format[[:space:]]*=' "$ini"; then
@@ -321,7 +342,8 @@ if clock_formats; then
 fi
 
 # shellcheck disable=SC2088 # the resource holds a literal ~
-case $wallpaper in
+# (an application's file name is a path already: $app keeps it as it is)
+case $app$wallpaper in
   "~/"*) wallpaper=$HOME/${wallpaper#"~/"} ;;
 esac
 if [[ $options == none ]]; then

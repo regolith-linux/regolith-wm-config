@@ -1,0 +1,473 @@
+#!/usr/bin/python3
+"""Follow GNOME's background settings in sway, as the X11 session does.
+
+In X11, gnome-flashback draws the desktop background straight from
+org.gnome.desktop.background, and the lock screen from
+org.gnome.desktop.screensaver, so an application that sets them (Settings,
+an image viewer's "Set as Wallpaper", gsettings) changes them at once. In
+sway, regolith-set-swaybg draws the regolith.wallpaper.* resources and
+regolith-sway-gtklock the regolith.lockscreen.wallpaper.* ones. This helper
+decides, for the desktop and for the lock screen, which of the two is in
+force: the newest change wins.
+
+  regolith-sway-follow-background choice desktop|lockscreen
+      Print the choice in force, each field followed by a NUL byte: "resources",
+      or "app" then the picture, the picture for the Dark style, the GNOME
+      picture-options, the primary colour, the secondary colour and the
+      shading type. A picture is a file name, or empty for none.
+
+  regolith-sway-follow-background follow <command...>
+      Watch the GNOME settings for as long as the process that started it
+      runs (regolith-set-swaybg --follow-style), and run <command> (which
+      draws the desktop background) whenever an application's choice for
+      the desktop changes what is drawn.
+
+What decides, per desktop or lock screen, is kept in
+regolith/sway-background under XDG_STATE_HOME if it is within the user's
+home, otherwise under ~/.local/state, so it lasts across reloads and logins:
+
+  - the resources last seen. A change of them (a look, Settings, the user's
+    Xresources) is newer than an application's earlier choice;
+  - whether an application's choice is newer, and that choice. Only changes
+    made while sway runs count: values already in GSettings before are not
+    a choice.
+
+The look loader and the Settings helper write the same file to both places.
+A GSettings write that repeats the resource picture and its other changed
+values leaves the resources in force. A later change to the resources takes
+precedence even if its picture matches the application's. Merging the same
+resource values again leaves the active choice in place.
+
+Only local files count: a picture URI that isn't a file:// one (or a file
+name) is ignored and the picture stays as it was. A file that doesn't exist
+is drawn as the colours, by the scripts that draw.
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+TARGETS = {
+    "desktop": {
+        "schema": "org.gnome.desktop.background",
+        "resource": "regolith.wallpaper",
+        "resources": ("file", "options", "mode", "interval", "color.primary",
+                      "color.secondary", "color.shading.type"),
+        "uris": ("picture-uri", "picture-uri-dark"),
+    },
+    "lockscreen": {
+        "schema": "org.gnome.desktop.screensaver",
+        "resource": "regolith.lockscreen.wallpaper",
+        "resources": ("file", "options", "color.primary", "color.secondary",
+                      "color.shading.type"),
+        "uris": ("picture-uri",),
+    },
+}
+OTHER_KEYS = ("picture-options", "primary-color", "secondary-color",
+              "color-shading-type")
+# The resource (after regolith.wallpaper. or regolith.lockscreen.wallpaper.)
+# that says what each of them says, and the name of its value in a choice
+RESOURCE_OF = {"picture-options": "options", "primary-color": "color.primary",
+               "secondary-color": "color.secondary",
+               "color-shading-type": "color.shading.type"}
+VALUE_OF = {"picture-options": "options", "primary-color": "primary",
+            "secondary-color": "secondary", "color-shading-type": "shading"}
+
+# How long the settings stay unchanged before a change is acted on, in
+# milliseconds: applications write several keys in a row, and only the
+# final state counts
+SETTLE_MS = 300
+
+
+def state_dir():
+    home = os.path.realpath(os.path.expanduser("~"))
+    base = os.environ.get("XDG_STATE_HOME", "")
+    if os.path.isabs(base):
+        base = os.path.realpath(base)
+    if not os.path.isabs(base) or os.path.commonpath((home, base)) != home:
+        base = os.path.join(home, ".local", "state")
+    return os.path.join(base, "regolith", "sway-background")
+
+
+class Store:
+    """The state of a desktop or lock screen, read and written with a lock
+    held, shared with the other runs of this helper"""
+
+    def __init__(self, target):
+        self.path = os.path.join(state_dir(), target + ".json")
+        self.lock = None
+        self.data = {}
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.lock = open(os.path.join(os.path.dirname(self.path), ".lock"), "a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self.data = data
+        except (OSError, ValueError):
+            pass
+        return self
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f)
+        os.replace(tmp, self.path)
+
+    def __exit__(self, *_):
+        self.lock.close()
+
+
+def resources(target):
+    """The values of the target's resources, or None when they can't be read"""
+    spec = TARGETS[target]
+    values = []
+    for name in spec["resources"]:
+        try:
+            out = subprocess.run(["trawlcat", spec["resource"] + "." + name, ""],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=10, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        values.append(os.fsdecode(out).rstrip("\n"))
+    return values
+
+
+def resource_file(values):
+    """The file named by regolith.*wallpaper.file, with a leading ~ expanded,
+    as the drawing scripts expand it"""
+    name = values[0] if values else ""
+    if name == "~" or name.startswith("~/"):
+        name = os.path.expanduser("~") + name[1:]
+    return name
+
+
+def to_hex(colour):
+    """The colour as #rrggbb, or None, as regolith-wm-colour.sh's to_hex
+    reads it: #RGB, #RRGGBB, #RRRGGGBBB, #RRRRGGGGBBBB (alpha dropped),
+    rgb(), rgba() or an X11 colour name"""
+    c = colour.strip()
+    m = re.fullmatch(r"#([0-9A-Fa-f]+)", c)
+    if m:
+        digits = m.group(1).lower()
+        if len(digits) in (4, 8, 16):
+            digits = digits[:len(digits) // 4 * 3]
+        n = len(digits) // 3
+        if len(digits) % 3 or not 1 <= n <= 4:
+            return None
+        r, g, b = digits[:n], digits[n:2 * n], digits[2 * n:]
+        if n == 1:
+            return "#%02x%02x%02x" % tuple(int(x, 16) * 17 for x in (r, g, b))
+        return "#" + r[:2] + g[:2] + b[:2]
+    num = r"\s*([0-9]+(?:\.[0-9]+)?%?)\s*"
+    m = re.fullmatch(r"rgba?\(%s,%s,%s(?:,[^)]*)?\)" % (num, num, num), c.lower())
+    if m:
+        out = []
+        for v in m.groups():
+            if v.endswith("%"):
+                out.append(min(255, int(float(v[:-1]) * 255 / 100 + 0.5)))
+            else:
+                out.append(min(255, int(v.split(".")[0])))
+        return "#%02x%02x%02x" % tuple(out)
+    name = re.sub(r"\s", "", c.lower())
+    if not name:
+        return None
+    try:
+        with open(os.environ.get("REGOLITH_RGB_TXT", "/usr/share/X11/rgb.txt"),
+                  encoding="latin-1") as f:
+            for line in f:
+                fields = line.split()
+                if line.lstrip().startswith("!") or len(fields) < 4:
+                    continue
+                if "".join(fields[3:]).lower() == name:
+                    return "#%02x%02x%02x" % tuple(int(x) for x in fields[:3])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def same_as_resource(key, value, resource):
+    """Whether a GSettings value says what the resource says; an unset
+    resource says nothing"""
+    resource = resource.strip()
+    if not resource:
+        return False
+    if key in ("primary-color", "secondary-color"):
+        mine = to_hex(value)
+        return mine is not None and mine == to_hex(resource)
+    return value == resource
+
+
+def observe(data, values):
+    """A change in effective resource values supersedes the app choice."""
+    if values is None:
+        return
+    seen = data.get("resources")
+    data["resources"] = values
+    if seen is None:
+        data.setdefault("source", "resources")
+    elif seen != values:
+        data["source"] = "resources"
+        data["resource_revision"] = data.get("resource_revision", 0) + 1
+
+
+def choice(target):
+    fields = ["resources"]
+    try:
+        with Store(target) as store:
+            observe(store.data, resources(target))
+            store.save()
+            app = store.data.get("app") or {}
+            if store.data.get("source") == "app":
+                fields = ["app"] + [str(app.get(k) or "") for k in
+                                    ("light", "dark", "options", "primary",
+                                     "secondary", "shading")]
+    except OSError as error:
+        print("regolith-sway-follow-background: %s" % error, file=sys.stderr)
+    sys.stdout.buffer.write(b"".join(os.fsencode(f) + b"\0" for f in fields))
+    return 0
+
+
+def uri_path(uri):
+    """The file a picture URI names, "" for no picture, None when it isn't a
+    local file"""
+    if uri == "":
+        return ""
+    if uri.startswith("/"):
+        return uri
+    if uri[:7].lower() != "file://":
+        return None
+    rest = uri[7:]
+    host, slash, path = rest.partition("/")
+    if host not in ("", "localhost") or not slash:
+        return None
+    return urllib.parse.unquote("/" + path, errors="surrogateescape")
+
+
+def follow(command):
+    import gi
+    gi.require_version("Gio", "2.0")
+    gi.require_version("GLib", "2.0")
+    from gi.repository import Gio, GLib
+
+    source = Gio.SettingsSchemaSource.get_default()
+    watched = {}
+    pending = {}
+    last_uris = {}
+    last_values = {}
+    style = None
+    scheme = None
+
+    def redraw_desktop():
+        args = ["--app-style", style.get_string("color-scheme")] if style is not None else []
+        subprocess.run([*command, *args], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, check=False)
+
+    def style_changed(settings, key):
+        nonlocal scheme
+        value = settings.get_string(key)
+        if value == scheme:
+            return
+        scheme = value
+        try:
+            redraw_desktop()
+        except OSError as error:
+            print("regolith-sway-follow-background: %s" % error, file=sys.stderr)
+
+    def read(target):
+        """The application's choice in GSettings: its URIs as files (None
+        for URIs that aren't local files) and the other values"""
+        settings, keys = watched[target]
+        uris = {}
+        for key in TARGETS[target]["uris"]:
+            if key not in keys:
+                continue
+            uris[key] = uri_path(settings.get_string(key))
+        values = {
+            "options": settings.get_string("picture-options"),
+            "primary": settings.get_string("primary-color"),
+            "secondary": settings.get_string("secondary-color"),
+            "shading": settings.get_string("color-shading-type"),
+        }
+        return uris, values
+
+    def snapshot(target):
+        """Record the resource revision visible when an actionable edit arrives."""
+        with Store(target) as store:
+            observe(store.data, resources(target))
+            store.save()
+            return store.data.get("resource_revision", 0)
+
+    def handle(target, changed, edit_revision):
+        uris, values = read(target)
+        previous_uris = last_uris[target].copy()
+        last_uris[target].update({key: path for key, path in uris.items() if path is not None})
+        if uris.get("picture-uri-dark") == "":
+            # As GNOME does: the default dark picture, then the colours.
+            settings, _ = watched[target]
+            uris["picture-uri-dark"] = uri_path(settings.get_default_value("picture-uri-dark").get_string())
+        changed_uris = [k for k in changed if k in uris]
+        local = [k for k in changed_uris if uris[k] is not None]
+        edits = changed.intersection(OTHER_KEYS)
+        invalid_picture = bool(changed_uris and not local)
+        redraw = False
+        with Store(target) as store:
+            data = store.data
+            res = resources(target)
+            observe(data, res)
+            was_app = data.get("source") == "app"
+            old = data.get("app") or {}
+            name = resource_file(res)
+            named = dict(zip(TARGETS[target]["resources"], res or ()))
+            repeats_resource = (
+                name and local != ["picture-uri-dark"]
+                and (all(uris[key] == name for key in local) if local
+                          else uris.get("picture-uri") == name)
+                and all(same_as_resource(key, values[VALUE_OF[key]],
+                                         named.get(RESOURCE_OF[key], "")) for key in edits)
+            )
+            if invalid_picture and not edits:
+                take = False
+            elif edit_revision is not None and data.get("resource_revision", 0) != edit_revision:
+                # Resources changed after the last actionable settings edit.
+                take = False
+            else:
+                take = was_app or not repeats_resource
+            if take:
+                light = uris.get("picture-uri")
+                dark = uris.get("picture-uri-dark", light)
+                resource_light = resource_dark = name
+                if target == "desktop":
+                    # Resource styling used the last local URI pair. A rejected
+                    # URI must leave that side of the pair in place.
+                    pair_light = previous_uris.get("picture-uri")
+                    pair_dark = previous_uris.get("picture-uri-dark")
+                    if pair_light and pair_dark and name in (pair_light, pair_dark):
+                        resource_light, resource_dark = pair_light, pair_dark
+                if light is None or (old.get("resource_picture") and "picture-uri" not in local):
+                    light = old.get("light", resource_light) if was_app else resource_light
+                if dark is None or (old.get("resource_picture") and "picture-uri-dark" not in local):
+                    dark = old.get("dark", resource_dark) if was_app else resource_dark
+                resource_picture = not local and (
+                    old.get("resource_picture", False) if was_app
+                    else any(path is None for path in uris.values())
+                )
+                if resource_picture:
+                    for key in OTHER_KEYS:
+                        if key not in edits:
+                            field = VALUE_OF[key]
+                            values[field] = old[field] if was_app else named.get(RESOURCE_OF[key], "")
+                app = dict(values, light=light, dark=dark, resource_picture=resource_picture)
+                data["source"] = "app"
+                data["app"] = app
+                redraw = target == "desktop" and (not was_app or app != old)
+            store.save()
+        if redraw:
+            redraw_desktop()
+
+    def settled(target):
+        _, changed, edit_revision = pending.pop(target)
+        try:
+            handle(target, changed, edit_revision)
+        except OSError as error:
+            print("regolith-sway-follow-background: %s" % error, file=sys.stderr)
+        return GLib.SOURCE_REMOVE
+
+    def on_changed(settings, key, target):
+        values = last_values[target]
+        if key not in values:
+            return
+        value = settings.get_string(key)
+        if value == values[key]:
+            return
+        values[key] = value
+        changed = set()
+        edit_revision = None
+        if target in pending:
+            timer, changed, edit_revision = pending[target]
+            GLib.source_remove(timer)
+        if key in OTHER_KEYS or uri_path(value) is not None:
+            try:
+                revision = snapshot(target)
+                if edit_revision != revision:
+                    changed.clear()
+                edit_revision = revision
+            except OSError as error:
+                print("regolith-sway-follow-background: %s" % error, file=sys.stderr)
+                edit_revision = None
+        changed.add(key)
+        pending[target] = (GLib.timeout_add(SETTLE_MS, settled, target), changed, edit_revision)
+
+    for target, spec in TARGETS.items():
+        schema = source.lookup(spec["schema"], True) if source else None
+        if schema is None:
+            continue
+        # picture-uri-dark is newer than the others (GNOME 42)
+        if not all(schema.has_key(k) for k in ("picture-uri",) + OTHER_KEYS):
+            continue
+        keys = [k for k in spec["uris"] + OTHER_KEYS if schema.has_key(k)]
+        settings = Gio.Settings.new(spec["schema"])
+        watched[target] = (settings, keys)
+        settings.connect("changed", on_changed, target)
+        # Read the keys to enable signals and establish the session baseline.
+        last_values[target] = {key: settings.get_string(key) for key in keys}
+        last_uris[target], _ = read(target)
+    if not watched:
+        return 0
+
+    interface = source.lookup("org.gnome.desktop.interface", True)
+    if "desktop" in watched and interface and interface.has_key("color-scheme"):
+        style = Gio.Settings.new("org.gnome.desktop.interface")
+        style.connect("changed::color-scheme", style_changed)
+        scheme = style.get_string("color-scheme")
+
+    loop = GLib.MainLoop()
+    parent = os.getppid()
+
+    def parent_alive():
+        if os.getppid() != parent:
+            loop.quit()
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def reconcile():
+        # dconf readers can see committed values without a changed signal.
+        # Compare the live settings so a missed notification does not keep
+        # an obsolete choice until the application writes another key.
+        for target, (settings, keys) in watched.items():
+            for key in keys:
+                on_changed(settings, key, target)
+        if style is not None:
+            style_changed(style, "color-scheme")
+        return GLib.SOURCE_CONTINUE
+
+    GLib.timeout_add(200, reconcile)
+    GLib.timeout_add_seconds(1, parent_alive)
+    loop.run()
+    return 0
+
+
+def main(argv):
+    if len(argv) == 3 and argv[1] == "choice" and argv[2] in TARGETS:
+        return choice(argv[2])
+    if len(argv) >= 3 and argv[1] == "follow":
+        try:
+            return follow(argv[2:])
+        except (ImportError, ValueError) as error:
+            print("regolith-sway-follow-background: can't follow the settings: %s"
+                  % error, file=sys.stderr)
+            return 1
+    print("usage: regolith-sway-follow-background choice desktop|lockscreen\n"
+          "       regolith-sway-follow-background follow <command...>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -488,8 +488,10 @@ BuildArch:      noarch
 Requires:       libxml2
 Requires:       glib2
 Requires:       file
+Requires:       gsettings-desktop-schemas
 Requires:       jq
 Requires:       python3
+Requires:       python3-gobject
 Requires:       trawlcat
 Requires:       regolith-wallpaper-cycle
 Requires:       regolith-wm-config = %{version}-%{release}
@@ -499,7 +501,9 @@ Requires:       rgb
 Sets the sway background from the regolith.wallpaper Xresources: an image,
 a colour, or a gradient between two colours, as in the X11 session. A
 folder of pictures is shown in turn, and a GNOME slideshow follows its
-own clock.
+own clock. A background an application sets in GNOME's settings, for the
+desktop or the lock screen, is shown at once, as in the X11 session, until
+the Xresources change.
 
 %package -n regolith-i3-wallpaper-folder
 Summary:        Show a folder of pictures as the Regolith wallpaper in i3
@@ -915,6 +919,7 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
 /usr/bin/regolith-set-swaybg
+/usr/bin/regolith-sway-follow-background
 /usr/share/regolith/sway/config.d/80_swaybg
 
 %files -n regolith-i3-wallpaper-folder

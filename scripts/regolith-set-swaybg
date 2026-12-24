@@ -23,6 +23,15 @@
 # current style is drawn. With --follow-style, the script keeps running and
 # draws the background again whenever the style changes.
 #
+# An application can also set the background in GNOME's settings
+# (org.gnome.desktop.background), as X11 shows it: the picture (picture-uri,
+# or picture-uri-dark in the Dark style), picture-options, the colours and
+# color-shading-type. The newest change wins: an application's choice made
+# while sway runs is drawn instead of the resources until the resources
+# change, and kept across reloads and logins. regolith-sway-follow-background
+# keeps track of which one is newer; --follow-style also runs it to watch
+# the settings and draw an application's choice at once.
+#
 # Folders and GNOME slideshows keep moving after this script returns:
 # regolith-wallpaper-cycle draws their pictures in turn, through this script
 # run with --picture <mode> <colour> <secondary colour> <shading type>
@@ -76,6 +85,16 @@ cycle() {
     }
   fi
   "$BASH" "$helper" "$@"
+}
+
+# follower: print regolith-sway-follow-background; the copy next to this
+# script is preferred, as for cycle
+follower() {
+  local helper=${BASH_SOURCE[0]%/*}/regolith-sway-follow-background
+  if [[ ${BASH_SOURCE[0]} != */* || ! -f $helper ]]; then
+    helper=$(command -v regolith-sway-follow-background) || return 1
+  fi
+  printf '%s\n' "$helper"
 }
 
 # start_cycle <folder|slideshow> [<interval>]: hand the wallpaper over to
@@ -249,6 +268,14 @@ if [[ ${1-} == --follow-style ]]; then
   exec {changes}< <(exec gsettings monitor org.gnome.desktop.interface \
     color-scheme {lock_fd}>&-)
   monitor=$!
+  # The GNOME background settings, followed by their own watcher, which
+  # draws an application's choice by running this script
+  gnome=
+  if helper=$(follower); then
+    python3 "$helper" follow "$BASH" "${BASH_SOURCE[0]}" \
+      < /dev/null {lock_fd}>&- {changes}<&- &
+    gnome=$!
+  fi
   # swaymsg returns on sway's shutdown event, or when sway's socket closes.
   # On TERM, the subshell also reaps swaymsg: otherwise it is left as a zombie
   # where the init process doesn't reap orphans, as in a container.
@@ -257,15 +284,15 @@ if [[ ${1-} == --follow-style ]]; then
     swaymsg -t subscribe '["shutdown"]' > /dev/null 2>&1 &
     ipc=$!
     wait "$ipc"
-    kill "$monitor" 2> /dev/null
+    kill "$monitor" ${gnome:+"$gnome"} 2> /dev/null
   ) {lock_fd}>&- {changes}<&- &
   ender=$!
   while read -r -u "$changes" _; do
-    "${BASH_SOURCE[0]}" {lock_fd}>&- {changes}<&-
+    "${BASH_SOURCE[0]}" --resource-style {lock_fd}>&- {changes}<&-
   done
-  kill "$ender" 2> /dev/null
+  kill "$ender" ${gnome:+"$gnome"} 2> /dev/null
   wait "$ender"
-  wait "$monitor" 2> /dev/null
+  wait "$monitor" ${gnome:+"$gnome"} 2> /dev/null
   rm -f "$lock"
   exit 0
 fi
@@ -276,6 +303,35 @@ mode=$(resource regolith.wallpaper.mode)
 primary=$(resource regolith.wallpaper.color.primary)
 secondary=$(resource regolith.wallpaper.color.secondary)
 shading=$(resource regolith.wallpaper.color.shading.type)
+file_key=regolith.wallpaper.file primary_key=regolith.wallpaper.color.primary
+
+# The legacy style watcher redraws resource pictures. The GSettings
+# follower handles the app choice and has already read the new scheme.
+render_scope=${1-}
+
+# An application's choice in GNOME's settings, when it is newer than the
+# resources: its picture for the current style, placement and colours
+app=0 choice=()
+if helper=$(follower); then
+  mapfile -t -d '' choice < <(python3 "$helper" choice desktop)
+fi
+if [[ ${choice[0]-} == app ]]; then
+  [[ $render_scope != --resource-style ]] || exit 0
+  app=1 wallpaper=${choice[1]-} options=${choice[3]-} mode=
+  primary=${choice[4]-} secondary=${choice[5]-} shading=${choice[6]-}
+  if [[ $render_scope == --app-style ]]; then
+    scheme=${2-}
+  else
+    scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2> /dev/null)
+    scheme=${scheme//\'/}
+  fi
+  if [[ $scheme == prefer-dark ]]; then
+    wallpaper=${choice[2]-}
+  fi
+  file_key=org.gnome.desktop.background primary_key=org.gnome.desktop.background.primary-color
+elif [[ $render_scope == --app-style ]]; then
+  exit 0
+fi
 
 if [[ -z $wallpaper && -z $primary ]]; then
   # Nothing is set: the background is the user's to manage
@@ -296,18 +352,20 @@ fi
 
 color="#000000"
 if [[ -n $primary ]] && ! color=$(to_hex "$primary"); then
-  warn "regolith.wallpaper.color.primary: not a colour: '$primary'"
+  warn "$primary_key: not a colour: '$primary'"
   color="#000000"
 fi
 
 if [[ -n $wallpaper ]]; then
-  wallpaper=${wallpaper/#\~/$HOME}
-  wallpaper=$(style_wallpaper "$wallpaper")
+  if (( ! app )); then
+    wallpaper=${wallpaper/#\~/$HOME}
+    wallpaper=$(style_wallpaper "$wallpaper")
+  fi
   if [[ -d $wallpaper ]]; then
     # A folder: its pictures in turn
     start_cycle folder "$(resource regolith.wallpaper.interval)"
   elif [[ ! -f $wallpaper ]]; then
-    warn "regolith.wallpaper.file: no such file: '$wallpaper'"
+    warn "$file_key: no such file: '$wallpaper'"
     wallpaper=
   fi
 fi

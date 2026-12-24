@@ -323,6 +323,7 @@ install-regolith-sway-i3status-rs: install-stage
 install-regolith-sway-background: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-set-swaybg "$(DESTDIR)/usr/bin/"
+	$(CP) scripts/regolith-sway-follow-background "$(DESTDIR)/usr/bin/"
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/80_swaybg "$(DESTDIR)/usr/share/regolith/sway/config.d/"
 	@$(MAKE) -f fedora/Makefile post-install
