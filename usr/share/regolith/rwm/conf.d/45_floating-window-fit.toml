@@ -1,0 +1,7 @@
+# Shipped by regolith-wm-floating-fit with
+# /usr/share/regolith/common/config.d/45_floating-window-fit, which starts the
+# daemon. Floating windows are capped at the whole usable area of their
+# output; to cap them lower, set max_size under [floating-fit] in a drop-in of
+# your own in ~/.config/regolith/rwm/conf.d.
+[floating-fit]
+enabled = true

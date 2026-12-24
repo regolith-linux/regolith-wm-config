@@ -50,6 +50,7 @@ Requires:       i3
 Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-i3-dbus-activation
 Recommends:     regolith-i3-compositor
+Recommends:     regolith-wm-floating-fit
 Recommends:     regolith-wm-quick-toggles
 Recommends:     regolith-i3-control-center-default
 Recommends:     regolith-i3-wallpaper-folder
@@ -74,6 +75,7 @@ Requires:       sway-regolith
 Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-sway-dbus-activation
 Recommends:     regolith-sway-background
+Recommends:     regolith-wm-floating-fit
 Recommends:     regolith-wm-quick-toggles
 Recommends:     regolith-sway-clamshell
 Recommends:     regolith-sway-control-center-default
@@ -629,6 +631,19 @@ Requires:       grimshot
 %description -n regolith-sway-grimshot
 Enable window and screen captures
 
+%package -n regolith-wm-floating-fit
+Summary:        Keep floating windows inside their screen in i3 and sway
+BuildArch:      noarch
+Requires:       regolith-wm-config
+Requires:       rwm >= 0.1.0
+
+%description -n regolith-wm-floating-fit
+Shrinks and centres floating dialogs and windows that do not fit the usable
+area of the output they are on, when they open or float, move to another
+output, or their output shrinks or goes away, for Wayland and X11 windows
+alike. rwm's floating-fit module does the fitting; max_size in an rwm drop-in
+sets a smaller cap.
+
 %package -n regolith-wm-quick-toggles
 Summary:        Quick toggle keys for i3 and sway
 BuildArch:      noarch
@@ -992,6 +1007,13 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
 /usr/share/regolith/sway/config.d/80_grimshot
+
+%files -n regolith-wm-floating-fit
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+/usr/share/regolith/rwm
+/usr/share/regolith/common/config.d/45_floating-window-fit
 
 %files -n regolith-wm-quick-toggles
 %dir /usr/lib/regolith
