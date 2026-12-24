@@ -1,0 +1,2 @@
+usr/share/regolith/common/config.d/30_navigation_workspace_step
+usr/share/regolith/rwm/conf.d/30_navigation_workspace_step.toml
