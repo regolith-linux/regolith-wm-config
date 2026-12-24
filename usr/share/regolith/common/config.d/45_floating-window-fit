@@ -1,0 +1,20 @@
+###############################################################################
+# Floating Window Size
+###############################################################################
+# Keep floating windows inside the output they are on. rwm's floating-fit
+# module, switched on by /usr/share/regolith/rwm/conf.d/45_floating-window-fit.toml,
+# shrinks and centres a dialog or window larger than its workspace's usable
+# area (the output minus bars) when it opens or floats, when it lands on
+# another output and when its output shrinks or goes away. It works on the
+# daemon's existing connection to the window manager; no other program runs.
+#
+# To cap floating windows below the whole usable area, set max_size under
+# [floating-fit] in a drop-in of your own, for example
+# ~/.config/regolith/rwm/conf.d/50-floating-fit.toml:
+#   [floating-fit]
+#   max_size = "90% x 80%"
+# An empty ~/.config/regolith/rwm/conf.d/45_floating-window-fit.toml switches
+# the module off. Changes apply when the window manager reloads.
+
+# A second daemon exits at once.
+exec_always --no-startup-id exec rwm daemon
