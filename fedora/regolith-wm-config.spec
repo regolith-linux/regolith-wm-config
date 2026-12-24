@@ -449,6 +449,7 @@ Configuration for screensharing
 %package -n regolith-sway-gsd
 Summary:        Configuration for providing functionality equivalent
 BuildArch:      noarch
+Requires:       glib2
 Requires:       regolith-inputd >= 0.3.0
 Requires:       regolith-powerd >= 0.3.0
 Requires:       regolith-displayd >= 0.3.0
