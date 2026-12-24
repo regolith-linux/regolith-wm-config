@@ -154,6 +154,11 @@ set_from_resource $wm.binding.move_down wm.binding.move_down Shift+j
 # /dev/null; other user partials follow the shipped ones.
 include $(/usr/bin/regolith-wm-partials i3)
 
+# Include the workspace output assignments that regolith-workspace-output
+# writes from the wm.workspace.NN.output resources. They come after the user
+# partials, whose own workspace output lines take precedence.
+include $XDG_RUNTIME_DIR/regolith-workspace-output/i3.conf
+
 # Start the systemd target manually is the session is not started by systemd
 # Notify systemd about successful session start otherwise
 exec --no-startup-id [ -z "${NOTIFY_SOCKET-}" ] \
