@@ -33,13 +33,32 @@ links to them. Names starting with a dot or both starting and ending with
 #, and backup, editor and package-manager remnants, are skipped in all four
 folders.
 
-The partials in force are written one after the other, each under a comment
-naming its source, to a single file in $XDG_RUNTIME_DIR/regolith3/wm-partials
-(or ~/.cache/regolith3/wm-partials without a runtime folder). The file is
-replaced atomically and its path is printed for the include line, so every
-load reads one consistent state and repeated loads reuse the same file. With
-nowhere to write, the shipped partials are printed instead, in the order the
-root configurations included them before.
+The partials in force are copied, each to a file of its own under a comment
+naming its source, to a new folder in $XDG_RUNTIME_DIR/regolith3/wm-partials
+(or ~/.cache/regolith3/wm-partials without a runtime folder), and their
+paths are printed in order for the include line. One file per partial, as
+the root configurations included them before: i3 reads one long file with
+many set_from_resource lines far more slowly than the same lines in several
+files (seconds instead of a tenth of a second for Regolith's partials), and
+the window manager doesn't answer while it reads. Every load gets a folder
+of its own, so it reads one consistent state; the folder of the load before
+is kept for a load that may still be reading it, and older ones are removed.
+The link wm-partials/<wm> points at the newest folder, for readers that
+don't run this helper.
+With nowhere to write, the shipped partials are printed instead, in the
+order the root configurations included them before.
+
+A package that ships a partial may also ship a drop-in for rwm, Regolith's
+window-manager helper daemon, under the same name in
+/usr/share/regolith/rwm/conf.d (40_workspace-memory.toml goes with
+40_workspace-memory), switching on the rwm module the partial needs. Such a
+drop-in follows its partial: when a user partial switches the partial off,
+or when the partial belongs to the other session only, an empty file of the
+drop-in's name in rwm's session folder,
+$XDG_RUNTIME_DIR/regolith/rwm/<wm>/conf.d, switches the drop-in off for this
+window manager. A user partial that replaces the partial leaves the drop-in
+on. Files written there for drop-ins that apply again are removed. rwm reads
+its drop-ins again whenever the window manager reloads, after this has run.
 
 The include line splits the printed text on blanks and doesn't expand
 patterns in it. So a folder whose path has a blank in it is not used for the
@@ -52,8 +71,8 @@ around it ignored), for example `wm.binding.terminal: none`, comments out
 every bindsym and bindcode line whose key combination uses the variable
 set_from_resource reads it into, in every partial in force and in every mode.
 Variables are taken as i3 resolves them before it parses a file: the last
-assignment wins, in the partials or else in the root configuration, even for
-lines above it. i3 has no unbind, and would otherwise report the key none as unknown and two
+assignment in the same partial wins, even for lines above it, else the last
+one in the partials before it, else the one in the root configuration. i3 has no unbind, and would otherwise report the key none as unknown and two
 such bindings as duplicates, with the error bar. Regolith's sway binds
 nothing for the key none by itself, so the sway partials are written as they
 are. The resources are read the way i3 reads them for set_from_resource,
@@ -64,6 +83,7 @@ partials are written unchanged.
 import ctypes
 import os
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -87,6 +107,12 @@ IGNORED_SUFFIXES = (
 
 # How a user entry counts
 FRAGMENT, SWITCH_OFF = "fragment", "switch-off"
+
+# rwm drop-ins that go with shipped partials of the same name, and where an
+# empty file switches one off for a session (under the runtime folder).
+RWM_SHIPPED = b"/usr/share/regolith/rwm/conf.d"
+RWM_SESSION = b"regolith/rwm/%s/conf.d"
+RWM_SUFFIX = b".toml"
 
 # The include line's expansion splits the command's output on these
 BLANKS = b" \t\n"
@@ -161,12 +187,8 @@ def user_entry(path):
     return (FRAGMENT, contents) if contents else None
 
 
-def effective_partials(shipped_dirs, user_dirs):
-    """The partials in force as a list of (source path, contents).
-
-    shipped_dirs and user_dirs are (common folder, session folder) pairs,
-    as bytes; a user folder may be None.
-    """
+def shipped_entries(shipped_dirs):
+    """The shipped partials as a list of (name, path, contents)."""
     shipped = []
     for directory in shipped_dirs:
         for name in list_names(directory):
@@ -174,9 +196,15 @@ def effective_partials(shipped_dirs, user_dirs):
             contents = read_regular(path)
             if contents is not None:
                 shipped.append((name, path, contents))
+    return shipped
 
-    # The user entry in force for each name: the session folder's, unless
-    # it is passed over, then the common folder's.
+
+def user_entries(user_dirs):
+    """([common entries, session entries], winners), each {name: (path, entry)}.
+
+    The winner for a name is the session folder's entry, unless it is passed
+    over, then the common folder's.
+    """
     user = [{}, {}]
     for layer, directory in enumerate(user_dirs):
         if directory is None:
@@ -188,6 +216,17 @@ def effective_partials(shipped_dirs, user_dirs):
                 user[layer][name] = (path, entry)
     winners = dict(user[0])
     winners.update(user[1])
+    return user, winners
+
+
+def effective_partials(shipped_dirs, user_dirs):
+    """The partials in force as a list of (source path, contents).
+
+    shipped_dirs and user_dirs are (common folder, session folder) pairs,
+    as bytes; a user folder may be None.
+    """
+    shipped = shipped_entries(shipped_dirs)
+    user, winners = user_entries(user_dirs)
 
     partials = []
     replaced = set()
@@ -210,6 +249,58 @@ def effective_partials(shipped_dirs, user_dirs):
     return partials
 
 
+def switched_off(shipped_dirs, user_dirs, other_dirs=()):
+    """The names of the partials whose rwm drop-ins are off in this session.
+
+    Those are the shipped partials that a user entry switches off, and the
+    partials shipped in other_dirs (the other session's folder) that this
+    session doesn't ship.
+    """
+    _user, winners = user_entries(user_dirs)
+    shipped = {name for name, _path, _contents in shipped_entries(shipped_dirs)}
+    off = {name for name in shipped if name in winners and winners[name][1][0] == SWITCH_OFF}
+    for directory in other_dirs:
+        off.update(name for name in list_names(directory) if name not in shipped)
+    return sorted(off)
+
+
+def runtime_base():
+    """The runtime folder, as rwm finds it: XDG_RUNTIME_DIR or /run/user/<uid>."""
+    base = os.environb.get(b"XDG_RUNTIME_DIR", b"")
+    return base if base else b"/run/user/%d" % os.geteuid()
+
+
+def sync_rwm_switches(wm, names, base, shipped=RWM_SHIPPED):
+    """Switch off, for this session, the rwm drop-ins of the partials named.
+
+    Writes an empty <name>.toml in rwm's session folder under base for each
+    name with a drop-in in shipped, and removes the empty .toml files left
+    there for other names. Nothing is created when nothing is switched off.
+    """
+    wanted = {name + RWM_SUFFIX for name in names
+              if os.path.isfile(os.path.join(shipped, name + RWM_SUFFIX))}
+    sub = RWM_SESSION % wm
+    if not wanted and not os.path.isdir(os.path.join(base, sub)):
+        return
+    directory = private_dir(base, sub)
+    if directory is None:
+        warn(f"cannot use {os.fsdecode(os.path.join(base, sub))} for rwm's drop-ins")
+        return
+    for name in list_names(directory):
+        if name.endswith(RWM_SUFFIX) and name not in wanted:
+            path = os.path.join(directory, name)
+            if read_regular(path, os.O_NOFOLLOW) == b"":
+                os.unlink(path)
+    for name in sorted(wanted):
+        path = os.path.join(directory, name)
+        if read_regular(path, os.O_NOFOLLOW) != b"":
+            # An empty file: nothing to write, so no need to write it aside
+            # first; never through a link left there.
+            if os.path.lexists(path):
+                os.unlink(path)
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+
+
 def shipped_paths(shipped_dirs):
     """The shipped partials, as the root configurations included them before."""
     return [os.path.join(directory, name)
@@ -219,16 +310,10 @@ def shipped_paths(shipped_dirs):
             and os.access(os.path.join(directory, name), os.R_OK)]
 
 
-def render(partials):
-    """The partials one after the other, each under a comment naming its source."""
-    out = []
-    for path, contents in partials:
-        source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
-        out.append(b"# " + source + b"\n")
-        out.append(contents)
-        if not contents.endswith(b"\n"):
-            out.append(b"\n")
-    return b"".join(out)
+def render(path, contents):
+    """One partial under a comment naming its source, ending with a newline."""
+    source = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
+    return b"# " + source + b"\n" + contents + (b"" if contents.endswith(b"\n") else b"\n")
 
 
 def x_resources(names):
@@ -315,16 +400,18 @@ def logical_lines(contents):
         i = j + 1
 
 
-def resource_variables(files):
+def resource_variables(files, variables=None):
     """{variable: resource} for the variables a set_from_resource last set.
 
     i3 resolves the variables of a file before parsing it: every set and
     set_from_resource line of the file counts and the last one wins, also
-    for uses above it. An included file starts from the values the
-    including file ends with, so files are given in that order. Names are
-    compared in lower case, as i3 replaces them.
+    for uses above it. An included file starts from the values the files
+    read before it end with, so files are given in that order. Names are
+    compared in lower case, as i3 replaces them. variables, if given, holds
+    the state the files start from and is updated in place.
     """
-    variables = {}
+    if variables is None:
+        variables = {}
     for contents in files:
         for _, line in logical_lines(contents):
             match = SET_FROM_RESOURCE.match(line)
@@ -338,22 +425,28 @@ def resource_variables(files):
 def without_none_bindings(partials, root_config, read_resources):
     """partials with the bindings whose key resource is "none" commented out.
 
-    The partials are one file included by the root configuration, so a
-    binding in them sees a variable's last assignment in the partials, or
-    else its last assignment in the root configuration, wherever it stands.
-    A binding goes when any key of its combination is a variable whose last
-    assignment is set_from_resource of a wm.binding.* resource set to
-    "none". Without such a resource the same list is returned.
+    Each partial is a file of its own, included by the root configuration
+    in order, so a binding in a partial sees a variable's last assignment in
+    that partial, or else its last assignment in the partials before it,
+    or else in the root configuration. A binding goes when any key of its
+    combination is a variable whose assignment it sees is set_from_resource
+    of a wm.binding.* resource set to "none". Without such a resource the
+    same list is returned.
     """
-    variables = resource_variables([root_config] + [c for _, c in partials])
-    names = sorted({name for name in variables.values() if name.startswith(KEY_RESOURCES)})
+    state = resource_variables([root_config])
+    seen = []  # the variables each partial sees, in order
+    for _, contents in partials:
+        state = resource_variables([contents], dict(state))
+        seen.append(state)
+    names = sorted({name for variables in seen for name in variables.values()
+                    if name.startswith(KEY_RESOURCES)})
     off = {name for name, value in read_resources(names).items()
            if value.strip().lower() == b"none"}
     if not off:
         return partials
 
     result = []
-    for path, contents in partials:
+    for (path, contents), variables in zip(partials, seen):
         out = []
         for physical, line in logical_lines(contents):
             binding = BINDING.match(line)
@@ -388,19 +481,47 @@ def private_dir(base, sub):
     return directory
 
 
-def write_atomically(directory, name, data):
-    fd, tmp = tempfile.mkstemp(prefix=b"." + name + b".", dir=directory)
+def write_folder(directory, wm, partials):
+    """Write the partials, one file each, to a new folder in directory and
+    return their paths in order. Points the link directory/<wm> at the new
+    folder and removes this session's older folders but the newest of them."""
+    folder = tempfile.mkdtemp(prefix=wm + b".", dir=directory)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, os.path.join(directory, name))
+        paths = []
+        # An empty file keeps the include line valid without any partial.
+        for number, (path, contents) in enumerate(partials or [(b"(none)", b"")]):
+            target = os.path.join(folder, b"%04d" % number)
+            with open(target, "wb") as handle:
+                handle.write(render(path, contents) if partials else b"")
+            paths.append(target)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
         raise
-    return os.path.join(directory, name)
+    older = []
+    for name in os.listdir(directory):
+        entry = os.path.join(directory, name)
+        if entry != folder and name.startswith(wm + b".") and not name[len(wm) + 1:].count(b"."):
+            try:
+                st = os.lstat(entry)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                older.append((st.st_mtime_ns, entry))
+    for _mtime, entry in sorted(older)[:-1]:
+        shutil.rmtree(entry, ignore_errors=True)
+    # A fixed path for readers that don't run the helper (the keybinding
+    # viewer reads the sway config itself); it replaces the single file
+    # earlier versions wrote there.
+    link = os.path.join(directory, wm)
+    try:
+        temporary = os.path.join(directory, b"." + wm + b".link")
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+        os.symlink(os.path.basename(folder), temporary)
+        os.replace(temporary, link)
+    except OSError as error:
+        warn(f"{os.fsdecode(link)}: {error.strerror}")
+    return paths
 
 
 def one_word(path):
@@ -409,7 +530,7 @@ def one_word(path):
 
 
 def write_partials(wm, shipped_dirs, user_dirs):
-    """Write the partials in force and return the file's path, or None."""
+    """Write the partials in force and return their paths, or None."""
     partials = effective_partials(shipped_dirs, user_dirs)
     if wm == b"i3":
         try:
@@ -417,13 +538,12 @@ def write_partials(wm, shipped_dirs, user_dirs):
                 partials, read_regular(I3_ROOT_CONFIG) or b"", x_resources)
         except Exception as error:
             warn(f"bindings set to none are left in: {error}")
-    data = render(partials)
     for variable, sub in OUTPUTS:
         directory = private_dir(os.environb.get(variable, b""), sub)
         if directory is None or not one_word(directory):
             continue
         try:
-            return write_atomically(directory, wm, data)
+            return write_folder(directory, wm, partials)
         except OSError as error:
             warn(f"{os.fsdecode(directory)}: {error.strerror}")
     return None
@@ -436,6 +556,8 @@ def main(argv):
     wm = os.fsencode(argv[1])
     os.umask(0o077)
     shipped_dirs = [os.path.join(SHIPPED_ROOT, layer, b"config.d") for layer in (b"common", wm)]
+    other_dirs = [os.path.join(SHIPPED_ROOT, layer, b"config.d")
+                  for layer in (os.fsencode(s) for s in SESSIONS) if layer != wm]
     home = os.environb.get(b"HOME", b"")
     if home and os.path.isabs(home):
         user_dirs = [os.path.join(home, USER_ROOT, layer, b"config.d")
@@ -446,12 +568,21 @@ def main(argv):
     # The include line gets nothing if this fails, and the session would start
     # without any partial: fall back to the shipped ones on any error.
     try:
-        path = write_partials(wm, shipped_dirs, user_dirs)
+        paths = write_partials(wm, shipped_dirs, user_dirs)
     except Exception as error:
         warn(f"{error}")
-        path = None
-    if path is not None:
-        sys.stdout.buffer.write(path + b"\n")
+        paths = None
+    # rwm modules follow their partials. Without the partials in force (the
+    # fallback below loads all the shipped ones), only the other session's
+    # are switched off.
+    try:
+        names = switched_off(shipped_dirs, user_dirs if paths is not None else [None, None],
+                             other_dirs)
+        sync_rwm_switches(wm, names, runtime_base())
+    except Exception as error:
+        warn(f"rwm drop-ins: {error}")
+    if paths is not None:
+        sys.stdout.buffer.write(b" ".join(paths) + b"\n")
         return 0
     warn("nowhere to write the partials, loading the shipped ones")
     words = []

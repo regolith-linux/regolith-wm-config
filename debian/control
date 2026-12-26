@@ -198,13 +198,18 @@ Depends: ${misc:Depends},
   libx11-6,
   libxi6 (>= 2:1.8),
   python3,
-  regolith-wm-config
+  regolith-wm-config,
+  rwm (>= 0.1.0)
 Recommends: xserver-xorg-input-libinput
 Description: Touchpad gestures for the Regolith i3 session
  Three- and four-finger touchpad swipes switch workspaces, open the window
  and app launchers, and move workspaces between monitors, with the same
  Xresources and defaults as regolith-sway-touchpad-gestures in the sway
  session. Needs Xorg 21.1 or later with the libinput touchpad driver.
+ .
+ rwm's gestures module runs the swipes. The previous helper,
+ regolith-i3-touchpad-gestures, is still installed for configurations that
+ start it themselves.
 
 Package: regolith-i3-workspace-memory
 Architecture: any
@@ -212,10 +217,15 @@ Depends: ${misc:Depends},
   regolith-wm-config,
   python3,
   python3-i3ipc,
-  python3-xlib
+  python3-xlib,
+  rwm (>= 0.1.0)
 Description: Return workspaces to their monitor in i3
  Moves workspaces back to the monitor they were on when that monitor
  returns after sleep, undocking or suspend, as the sway session does.
+ .
+ rwm's workspace-memory module does it. The previous helper,
+ regolith-i3-workspace-memory, is still installed for configurations that
+ start it themselves.
 
 Package: regolith-i3-rofi
 Architecture: any
@@ -349,9 +359,13 @@ Package: regolith-wm-swap-focus
 Architecture: any
 Depends: ${misc:Depends},
   regolith-wm-config,
-  i3-swap-focus
+  i3-swap-focus,
+  rwm (>= 0.1.0)
 Description: Navigate to last focused window
  Automatically swap back to the last window on any workspace.
+ .
+ rwm's focus module does it, in the i3 and sway sessions. i3-swap-focus is
+ still installed for configurations that start it themselves.
 
 Package: regolith-i3-i3xrocks
 Architecture: any

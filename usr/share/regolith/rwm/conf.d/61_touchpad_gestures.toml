@@ -1,0 +1,7 @@
+# Shipped by regolith-i3-touchpad-gestures with /usr/share/regolith/i3/config.d/61_touchpad_gestures,
+# which starts the daemon. A user partial that switches that partial off
+# switches this file off for the session too. To switch the module off for
+# yourself only, put an empty file named 61_touchpad_gestures.toml in
+# ~/.config/regolith/rwm/conf.d.
+[gestures]
+enabled = true

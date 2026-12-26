@@ -1,3 +1,6 @@
 # Move workspaces back to their monitor when it returns after sleep, undocking
-# or suspend, as sway does.
-exec --no-startup-id regolith-i3-workspace-memory
+# or suspend, as sway does. rwm's workspace-memory module does it, switched on
+# by /usr/share/regolith/rwm/conf.d/40_workspace-memory.toml. exec_always, so
+# that an i3 restart starts the daemon if it isn't running; a second daemon
+# exits at once.
+exec_always --no-startup-id exec rwm daemon

@@ -2,10 +2,11 @@
 # Touchpad Gesture Bindings
 ###############################################################################
 # The same swipes, Xresources and default actions as the sway session's
-# 61_touchpad_guestures. i3 has no bindgesture, so regolith-i3-touchpad-gestures
-# receives the swipes from the X server and runs the commands with i3-msg.
-# It is started with exec_always, so changed resources apply when i3 restarts
-# (i3 doesn't run exec_always on reload).
+# 61_touchpad_guestures. i3 has no bindgesture, so rwm's gestures module,
+# switched on by /usr/share/regolith/rwm/conf.d/61_touchpad_gestures.toml,
+# receives the swipes from the X server and sends the commands to i3.
+# `rwm gestures` hands it the bindings with exec_always, so changed resources
+# apply when i3 restarts (i3 doesn't run exec_always on reload).
 
 # Three finger swipe right
 set_from_resource $wm.guesture.swipe.three_right wm.guesture.swipe.three_right workspace prev_on_output
@@ -31,9 +32,8 @@ set_from_resource $wm.guesture.swipe.four_up wm.guesture.swipe.four_up move work
 # Four finger swipe down
 set_from_resource $wm.guesture.swipe.four_down wm.guesture.swipe.four_down move workspace to output down
 
-# i3 doesn't expand $ilia.stylesheet inside the defaults above, so the helper
-# does it.
-exec_always --no-startup-id regolith-i3-touchpad-gestures \
+# i3 doesn't expand $ilia.stylesheet inside the defaults above, so rwm does it.
+exec_always --no-startup-id rwm gestures \
     --variable 'ilia.stylesheet=$ilia.stylesheet' \
     'swipe:3:right=$wm.guesture.swipe.three_right' \
     'swipe:3:left=$wm.guesture.swipe.three_left' \
@@ -43,3 +43,6 @@ exec_always --no-startup-id regolith-i3-touchpad-gestures \
     'swipe:4:left=$wm.guesture.swipe.four_left' \
     'swipe:4:up=$wm.guesture.swipe.four_up' \
     'swipe:4:down=$wm.guesture.swipe.four_down'
+
+# A second daemon exits at once.
+exec_always --no-startup-id exec rwm daemon

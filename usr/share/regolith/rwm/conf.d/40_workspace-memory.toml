@@ -1,0 +1,7 @@
+# Shipped by regolith-i3-workspace-memory with /usr/share/regolith/i3/config.d/40_workspace-memory,
+# which starts the daemon. A user partial that switches that partial off
+# switches this file off for the session too. To switch the module off for
+# yourself only, put an empty file named 40_workspace-memory.toml in
+# ~/.config/regolith/rwm/conf.d.
+[workspace-memory]
+enabled = true
