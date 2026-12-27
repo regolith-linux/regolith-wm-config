@@ -34,7 +34,7 @@ Depends: ${misc:Depends},
 Recommends:
   regolith-wm-base-launchers,
   regolith-wm-ftue,
-  regolith-wm-navigation,
+  regolith-wm-navigation | regolith-wm-workspace-step,
   regolith-wm-networkmanager,
   regolith-wm-resize,
   regolith-wm-rofication-ilia,
@@ -68,7 +68,7 @@ Recommends: regolith-i3-compositor,
   regolith-i3-touchpad-gestures,
   regolith-i3-workspace-memory,
   regolith-i3-unclutter
-Suggests: regolith-wm-display-keys
+Suggests: regolith-wm-display-keys, regolith-wm-workspace-step
 Description: Regolith i3 root config file
  Basic UI configuration for i3 based on Regolith's default style.
 
@@ -99,7 +99,7 @@ Recommends: regolith-sway-background,
   regolith-sway-touchpad-gestures,
   regolith-sway-unclutter,
   regolith-wm-screen-recording
-Suggests: regolith-wm-display-keys
+Suggests: regolith-wm-display-keys, regolith-wm-workspace-step
 Description: Regolith sway root config file
  Basic UI configuration for sway based on Regolith's default style.
 
@@ -399,6 +399,19 @@ Depends: ${misc:Depends},
   regolith-wm-config
 Description: Configuration for navigation
  Keybindings for workspace navigation.
+
+Package: regolith-wm-workspace-step
+Architecture: any
+Depends: ${misc:Depends},
+  regolith-wm-config,
+  rwm (>= 0.1.0)
+Conflicts: regolith-wm-navigation
+Description: Navigation keys that can stop at the first and last workspace
+ Takes the place of regolith-wm-navigation, with the same keybindings,
+ except that the next and previous workspace keys go through the
+ workspace-step module of rwm. They wrap around as before unless the
+ Xresource wm.workspace.wrap is set to no: then they stop at the first and
+ the last workspace.
 
 Package: regolith-sway-dbus-activation
 Architecture: any

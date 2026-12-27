@@ -1,0 +1,101 @@
+###############################################################################
+# Window and Workspace Navigation
+###############################################################################
+
+## Navigate // Relative Parent // <> a ##/
+set_from_resource $wm.binding.focus_parent wm.binding.focus_parent a
+bindsym $mod+$wm.binding.focus_parent focus parent
+
+## Navigate // Relative Child // <> z ##/
+set_from_resource $wm.binding.focus_child wm.binding.focus_child z
+bindsym $mod+$wm.binding.focus_child focus child
+
+## Navigate // Relative Window // <> ↑ ↓ ← → ##
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+
+## Navigate // Relative Window // <> k j h l ##
+bindsym $mod+$wm.binding.left focus left
+bindsym $mod+$wm.binding.down focus down
+bindsym $mod+$wm.binding.up focus up
+bindsym $mod+$wm.binding.right focus right
+
+## Navigate // Workspaces 1-10 // <> 0..9 ##
+bindsym $mod+$ws1_key workspace number $ws1
+bindsym $mod+$ws2_key workspace number $ws2
+bindsym $mod+$ws3_key workspace number $ws3
+bindsym $mod+$ws4_key workspace number $ws4
+bindsym $mod+$ws5_key workspace number $ws5
+bindsym $mod+$ws6_key workspace number $ws6
+bindsym $mod+$ws7_key workspace number $ws7
+bindsym $mod+$ws8_key workspace number $ws8
+bindsym $mod+$ws9_key workspace number $ws9
+bindsym $mod+$ws10_key workspace number $ws10
+## Navigate // Workspace 11 - 19 // <><Ctrl> 1..9 ##
+bindsym $mod+$ws_high_key+$ws1_key workspace number $ws11
+bindsym $mod+$ws_high_key+$ws2_key workspace number $ws12
+bindsym $mod+$ws_high_key+$ws3_key workspace number $ws13
+bindsym $mod+$ws_high_key+$ws4_key workspace number $ws14
+bindsym $mod+$ws_high_key+$ws5_key workspace number $ws15
+bindsym $mod+$ws_high_key+$ws6_key workspace number $ws16
+bindsym $mod+$ws_high_key+$ws7_key workspace number $ws17
+bindsym $mod+$ws_high_key+$ws8_key workspace number $ws18
+bindsym $mod+$ws_high_key+$ws9_key workspace number $ws19
+
+# regolith-wm-workspace-step: this partial takes the place of 30_navigation
+# and is the same, except that the eight next and previous workspace keys
+# below go through the workspace-step module of rwm. They wrap around as
+# before, unless the Xresource
+#
+#   wm.workspace.wrap: no
+#
+# ("false" works too) is set: then they stop at the first and the last
+# workspace. The value is read on every press, so a change applies without a
+# reload.
+
+## Navigate // Next Workspace // <> Tab ##
+set_from_resource $wm.binding.ws_next wm.binding.ws_next Tab
+bindsym $mod+$wm.binding.ws_next nop rwm workspace-step next
+
+## Navigate // Next Workspace // <><Alt> → ##
+set_from_resource $wm.binding.ws_next2 wm.binding.ws_next2 Right
+bindsym $mod+$alt+$wm.binding.ws_next2 nop rwm workspace-step next
+
+## Navigate // Next Workspace on Output // <><Ctrl> Tab ##
+set_from_resource $wm.binding.ws_next_on_output wm.binding.ws_next_on_output Ctrl+Tab
+bindsym $mod+$wm.binding.ws_next_on_output nop rwm workspace-step next_on_output
+
+## Navigate // Next Workspace on Output // <><Ctrl> l ##
+set_from_resource $wm.binding.ws_next_on_output2 wm.binding.ws_next_on_output2 Ctrl+l
+bindsym $mod+$wm.binding.ws_next_on_output2 nop rwm workspace-step next_on_output
+
+## Navigate // Previous Workspace // <><Shift> Tab ##
+set_from_resource $wm.binding.ws_prev wm.binding.ws_prev Shift+Tab
+bindsym $mod+$wm.binding.ws_prev nop rwm workspace-step prev
+
+## Navigate // Previous Workspace // <><Alt> ← ##
+set_from_resource $wm.binding.ws_prev2 wm.binding.ws_prev2 Left
+bindsym $mod+$alt+$wm.binding.ws_prev2 nop rwm workspace-step prev
+
+## Navigate // Previous Workspace on Output // <><Ctrl><Shift> Tab ##
+set_from_resource $wm.binding.ws_prev_on_output wm.binding.ws_prev_on_output Ctrl+Shift+Tab
+bindsym $mod+$wm.binding.ws_prev_on_output nop rwm workspace-step prev_on_output
+
+## Navigate // Previous Workspace on Output // <><Ctrl> h ##
+set_from_resource $wm.binding.ws_prev_on_output2 wm.binding.ws_prev_on_output2 Ctrl+h
+bindsym $mod+$wm.binding.ws_prev_on_output2 nop rwm workspace-step prev_on_output
+
+## Navigate // Workspace Back and Forth // <><Alt> Tab ##
+set_from_resource $wm.binding.ws_back_and_forth wm.binding.ws_back_and_forth Tab
+bindsym $mod+$alt+$wm.binding.ws_back_and_forth workspace back_and_forth
+
+## Navigate // Scratchpad // <><Ctrl> a ##
+set_from_resource $wm.binding.scratchpad wm.binding.scratchpad Ctrl+a
+bindsym $mod+$wm.binding.scratchpad scratchpad show
+
+# The rwm daemon carries out the presses, with the module switched on by
+# /usr/share/regolith/rwm/conf.d/30_navigation_workspace_step.toml. One
+# daemon serves each window manager: a second one exits at once.
+exec_always --no-startup-id exec rwm daemon

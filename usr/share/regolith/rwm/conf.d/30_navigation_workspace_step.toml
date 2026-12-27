@@ -1,0 +1,4 @@
+# Installed by regolith-wm-workspace-step: the next and previous workspace
+# keys of 30_navigation_workspace_step go through this module.
+[workspace-step]
+enabled = true

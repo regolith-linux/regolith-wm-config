@@ -63,6 +63,7 @@ Recommends:     regolith-i3-session
 Recommends:     regolith-i3-touchpad-gestures
 Recommends:     regolith-i3-workspace-memory
 Recommends:     regolith-i3-unclutter
+Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-i3-root-config
 Basic UI configuration for i3 based on Regolith's default style.
@@ -93,6 +94,7 @@ Recommends:     regolith-sway-session
 Recommends:     regolith-sway-touchpad-gestures
 Recommends:     regolith-sway-unclutter
 Recommends:     regolith-wm-screen-recording
+Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-sway-root-config
 Basic UI configuration for sway based on Regolith's default style.
@@ -426,6 +428,20 @@ Requires:       regolith-wm-config
 
 %description -n regolith-wm-navigation
 Keybindings for workspace navigation.
+
+%package -n regolith-wm-workspace-step
+Summary:        Navigation keys that can stop at the first and last workspace
+BuildArch:      noarch
+Requires:       regolith-wm-config
+Requires:       rwm >= 0.1.0
+Conflicts:      regolith-wm-navigation
+
+%description -n regolith-wm-workspace-step
+Takes the place of regolith-wm-navigation, with the same keybindings,
+except that the next and previous workspace keys go through the
+workspace-step module of rwm. They wrap around as before unless the
+Xresource wm.workspace.wrap is set to no: then they stop at the first and
+the last workspace.
 
 %package -n regolith-sway-dbus-activation
 Summary:        Regolith dbus activation
@@ -875,6 +891,13 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/common
 %dir /usr/share/regolith/common/config.d
 /usr/share/regolith/common/config.d/30_navigation
+
+%files -n regolith-wm-workspace-step
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+/usr/share/regolith/rwm
+/usr/share/regolith/common/config.d/30_navigation_workspace_step
 
 %files -n regolith-sway-dbus-activation
 %dir /usr/share/regolith
