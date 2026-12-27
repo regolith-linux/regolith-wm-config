@@ -42,7 +42,8 @@ class BindingNoneTest(unittest.TestCase):
         self.assertIsNotNone(output, "regolith-wm-partials did not write its output")
         if wm == "sway":
             lookup.assert_not_called()
-        return Path(os.fsdecode(output)).read_bytes()
+        # One file per partial, included in this order
+        return b"".join(Path(os.fsdecode(path)).read_bytes() for path in output)
 
     def fixture(self, layer, name, data):
         path = layer / "config.d" / name
@@ -115,6 +116,9 @@ class BindingNoneTest(unittest.TestCase):
                          self.section(path, expected))
 
     def test_root_and_last_assignment_with_uppercase_and_crlf(self):
+        # Each partial is a file of its own: i3 resolves a partial's variables
+        # from its own last assignment, else from the partials before it, else
+        # from the root configuration. A later partial changes nothing above it.
         self.root.write_bytes(
             b"set $root F1\r\n"
             b"SET_FROM_RESOURCE $ROOT wm.binding.root F2\r\n"
@@ -128,18 +132,27 @@ class BindingNoneTest(unittest.TestCase):
         )
         late = self.fixture(
             self.user / "i3", "90_keys",
+            b"bindsym $mod+$late nop late-own\r\n"
+            b"bindsym $mod+$restored nop restored-own\r\n"
             b"SET $RESTORED F4\r\n"
             b"set_from_resource $late wm.binding.missing F5\r\n"
             b"SET_FROM_RESOURCE $LATE wm.binding.root F6\r\n",
         )
-        expected = (
+        expected_early = (
             b"# switched off, wm.binding.root is none: BINDSYM $mod+$Root nop root\r\n"
-            b"bindsym $mod+$restored nop restored\r\n"
-            b"# switched off, wm.binding.root is none: bindsym $mod+$late nop late\r\n"
+            b"# switched off, wm.binding.root is none: bindsym $mod+$restored nop restored\r\n"
+            b"bindsym $mod+$late nop late\r\n"
+        )
+        expected_late = (
+            b"# switched off, wm.binding.root is none: bindsym $mod+$late nop late-own\r\n"
+            b"bindsym $mod+$restored nop restored-own\r\n"
+            b"SET $RESTORED F4\r\n"
+            b"set_from_resource $late wm.binding.missing F5\r\n"
+            b"SET_FROM_RESOURCE $LATE wm.binding.root F6\r\n"
         )
         self.assertEqual(
             self.write("i3", lambda names: {key: b"none" for key in names if key == b"wm.binding.root"}),
-            self.section(early, expected) + self.section(late, late.read_bytes()),
+            self.section(early, expected_early) + self.section(late, expected_late),
         )
 
     def test_missing_and_prefix_resources_keep_their_bindings(self):

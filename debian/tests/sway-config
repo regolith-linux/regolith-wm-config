@@ -5,10 +5,11 @@
 # read it at start and on reload:
 #
 #  - the shipped configuration loads without errors, and sway reads the
-#    partials in force from the file regolith-wm-partials writes;
+#    partials in force from the files regolith-wm-partials writes, one per
+#    partial, in the folder the link wm-partials/sway points at;
 #  - a user partial with the name of a shipped one replaces it, and a link
 #    to /dev/null switches it off;
-#  - with nowhere to write that file the helper prints every shipped
+#  - with nowhere to write those files the helper prints every shipped
 #    partial's path on one line, and sway loads each of them.
 #
 # sway before 1.11 takes exactly one argument after include, so a root
@@ -76,18 +77,33 @@ echo "shipped partials: ${#shipped[@]}"
 
 # 1. The shipped configuration
 check_sway shipped
-partials_file=$work/shipped/run/regolith3/wm-partials/sway
-if loaded "$work/shipped.log" "$partials_file"; then
-    pass "shipped: sway reads the partials in force from $partials_file"
+partials_link=$work/shipped/run/regolith3/wm-partials/sway
+partials_dir=
+if [ -L "$partials_link" ] && [ -d "$partials_link" ]; then
+    partials_dir=$(dirname "$partials_link")/$(readlink "$partials_link")
 else
-    fail "shipped: sway did not read $partials_file"
+    fail "shipped: $partials_link is not a link to the partials folder"
+fi
+partials_files=()
+[ -n "$partials_dir" ] && for f in "$partials_dir"/*; do
+    [ -f "$f" ] && partials_files+=("$f")
+done
+unread=0
+for f in "${partials_files[@]}"; do
+    loaded "$work/shipped.log" "$f" || { echo "  not read: $f"; unread=1; }
+done
+if [ "${#partials_files[@]}" -gt 0 ] && [ "$unread" = 0 ]; then
+    pass "shipped: sway reads the ${#partials_files[@]} partial files in force from $partials_dir"
+else
+    fail "shipped: sway did not read the partial files in $partials_link"
 fi
 missing=0
 for f in "${shipped[@]}"; do
-    grep -qxF "# $f" "$partials_file" 2>/dev/null || { echo "  not in force: $f"; missing=1; }
+    [ "${#partials_files[@]}" -gt 0 ] && grep -qxF "# $f" "${partials_files[@]}" \
+        || { echo "  not in force: $f"; missing=1; }
 done
 [ "$missing" = 0 ] && pass "shipped: every shipped partial is in force"
-[ "$missing" = 0 ] || fail "shipped: shipped partials are missing from $partials_file"
+[ "$missing" = 0 ] || fail "shipped: shipped partials are missing from $partials_link"
 if [ -s "$work/shipped.bound" ]; then
     pass "shipped: sway makes $(wc -l < "$work/shipped.bound") bindings"
 else
@@ -137,7 +153,7 @@ touch "$work/fallback/run/regolith3" "$work/fallback/home/.cache/regolith3"
 check_sway fallback
 if [ -e "$work/fallback/run/regolith3/wm-partials/sway" ] \
         || [ -e "$work/fallback/home/.cache/regolith3/wm-partials/sway" ]; then
-    fail "fallback: the helper still wrote the partials file"
+    fail "fallback: the helper still wrote the partials"
 fi
 missing=0
 for f in "${shipped[@]}"; do
@@ -146,7 +162,7 @@ done
 [ "$missing" = 0 ] && pass "fallback: sway loads all ${#shipped[@]} shipped partials from one include line"
 [ "$missing" = 0 ] || fail "fallback: sway did not load every shipped partial"
 if cmp -s "$work/shipped.bound" "$work/fallback.bound"; then
-    pass "fallback: sway makes the same bindings as with the partials file"
+    pass "fallback: sway makes the same bindings as with the partial files"
 else
     fail "fallback: the bindings differ from the shipped run"
     diff "$work/shipped.bound" "$work/fallback.bound" | head -n 20
