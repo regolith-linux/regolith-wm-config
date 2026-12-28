@@ -33,6 +33,7 @@ check:
 	bash tests/check-i3-touchpad-gestures.sh
 	bash tests/check-sway-screenshot-keys.sh
 	bash tests/check-i3-screenshot.sh
+	bash tests/check-frozen-screenshot.sh
 	bash tests/check-sway-gsd-keys.sh
 	meson test -C $(BUILDDIR) --print-errorlogs
 	bash tests/check-sway-volumectl.sh
@@ -103,6 +104,8 @@ install-regolith-i3-session: install-stage
 	$(CP) usr/share/regolith/i3/config.d/80_screenshot "$(DESTDIR)/usr/share/regolith/i3/config.d/"
 	$(INSTALL) -d "$(DESTDIR)/usr/bin"
 	$(CP) scripts/regolith-i3-screenshot "$(DESTDIR)/usr/bin/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/regolith/i3"
+	$(CP) scripts/regolith-frozen-screenshot "$(DESTDIR)/usr/lib/regolith/i3/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-sway-session
@@ -433,6 +436,8 @@ install-regolith-sway-kbd-layout: install-stage
 install-regolith-sway-grimshot: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/80_grimshot "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/lib/regolith/sway"
+	$(CP) scripts/regolith-frozen-screenshot "$(DESTDIR)/usr/lib/regolith/sway/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-wm-quick-toggles
