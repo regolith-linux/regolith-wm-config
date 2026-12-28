@@ -23,11 +23,29 @@
 # current style is drawn. With --follow-style, the script keeps running and
 # draws the background again whenever the style changes.
 #
+# With several outputs, the background is drawn as the X11 session draws it
+# on its one screen:
+#
+#   - spanned: one picture across all outputs. The screen is the rectangle
+#     enclosing every active output in sway's layout; the colours cover it
+#     once, the picture is scaled to fit it and centred, and each output
+#     shows its part of it at its own scale;
+#   - the other placements but tile, with a gradient: each output gets its
+#     own gradient behind the picture, where the picture leaves the output
+#     uncovered or is transparent.
+#
+# Those backgrounds are images regolith-swaybg-compose makes for each output.
+# Everything else is drawn by swaybg from the picture itself, as before. With
+# --follow-outputs, the script keeps running and draws the background again
+# whenever outputs come, go, or change mode, scale, transform or position.
+#
 # Folders and GNOME slideshows keep moving after this script returns:
 # regolith-wallpaper-cycle draws their pictures in turn, through this script
 # run with --picture <mode> <colour> <secondary colour> <shading type>
-# <folder or slideshow>, which reads the pictures from its standard input,
-# each followed by a NUL byte, and writes a newline once each one is drawn.
+# <folder or slideshow> <placement>, which reads the pictures from its
+# standard input, each followed by a NUL byte, and writes a newline once each
+# one is drawn. <placement> is the GNOME placement (span, or the swaybg mode
+# it stands for), or empty when regolith.wallpaper.mode chose the mode.
 
 set -uo pipefail
 
@@ -83,8 +101,8 @@ cycle() {
 start_cycle() {
   local self=${BASH_SOURCE[0]} settings
   [[ $self == /* ]] || self=$PWD/$self
-  printf -v settings '%s\n' "$mode" "$color" "$secondary" "$shading"
-  local draw=("$BASH" "$self" --picture "$mode" "$color" "$secondary" "$shading" "$wallpaper")
+  printf -v settings '%s\n' "$mode" "$color" "$secondary" "$shading" "$placement"
+  local draw=("$BASH" "$self" --picture "$mode" "$color" "$secondary" "$shading" "$wallpaper" "$placement")
   if [[ $1 == folder ]]; then
     cycle folder sway "$wallpaper" "$2" "$settings" "${draw[@]}"
   else
@@ -169,6 +187,83 @@ os.replace(tmp, path)
 EOF
 }
 
+# take_lock: draw after any other run of this script has finished drawing,
+# so that one run never removes the images another one has just set. The
+# lock is on the image folder and ends with the process holding it.
+take_lock() {
+  mkdir -p "$GRADIENT_DIR" 2> /dev/null || return 0
+  { exec {draw_lock}< "$GRADIENT_DIR"; } 2> /dev/null || return 0
+  flock -w 10 "$draw_lock" || warn "drawing without the lock"
+}
+
+# clean_images [<image>...]: remove the images of earlier draws, but these
+clean_images() {
+  local old kept
+  for old in "$GRADIENT_DIR"/gradient-*.png "$GRADIENT_DIR"/picture-*.png; do
+    [[ -e $old ]] || continue
+    for kept in "$@"; do
+      [[ $old == "$kept" ]] && continue 2
+    done
+    rm -f "$old"
+  done
+}
+
+# compose <picture> [<wallpaper list>]: draw the picture from images made for
+# each output, when swaybg can't draw it on its own: spanned, or a gradient
+# behind the picture. Fails, sending nothing, when the plain swaybg command
+# draws the same thing.
+compose() {
+  local picture=$1 list=${2-} second='' kind=solid helper outputs lines rc
+  local name file cmds keep=()
+  case $placement in
+    span) ;;
+    fill | fit | center | stretch)
+      [[ -n $secondary && ( $shading == vertical || $shading == horizontal ) ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  if [[ -n $secondary && ( $shading == vertical || $shading == horizontal ) ]]; then
+    if second=$(to_hex "$secondary"); then
+      kind=$shading
+    else
+      warn "regolith.wallpaper.color.secondary: not a colour: '$secondary'"
+      second=
+      [[ $placement == span ]] || return 1
+    fi
+  fi
+  # The copy next to this script is preferred, as when it runs from the
+  # source tree
+  helper=${BASH_SOURCE[0]%/*}/regolith-swaybg-compose
+  [[ ${BASH_SOURCE[0]} == */* && -f $helper ]] ||
+    helper=/usr/libexec/regolith/regolith-swaybg-compose
+  mkdir -p "$GRADIENT_DIR" || return 1
+  outputs=$(swaymsg -t get_outputs) || return 1
+  lines=$(python3 "$helper" "$GRADIENT_DIR" "$placement" "$color" "$second" \
+    "$kind" "$picture" "$list" <<< "$outputs")
+  rc=$?
+  if (( rc != 0 )); then
+    (( rc == 3 )) || warn "could not make the background images"
+    return 1
+  fi
+  # Outputs that are connected later get the primary colour until they are
+  # drawn for (see --follow-outputs)
+  cmds=("output * background $color solid_color")
+  while IFS=$'\t' read -r name file; do
+    [[ -n $name && -n $file ]] || continue
+    sway_path "$file"
+    cmds+=("output \"$name\" background $sway_name fill $color")
+    keep+=("$file")
+  done <<< "$lines"
+  (( ${#keep[@]} > 0 )) || return 1
+  swaymsg "$(IFS=';'; echo "${cmds[*]}")" > /dev/null || return 1
+  clean_images "${keep[@]}"
+}
+
+# layout: print what decides the background of every active output
+layout() {
+  swaymsg -t get_outputs | jq -c '[.[] | select(.active) |
+    [.name, .rect, .scale, .transform, .current_mode.width, .current_mode.height]] | sort'
+}
+
 # draw_colours: the background without an image: the gradient between the
 # primary and secondary colours, or else the primary colour
 draw_colours() {
@@ -180,7 +275,7 @@ draw_colours() {
       warn "regolith.wallpaper.color.secondary: not a colour: '$secondary'"
     fi
   fi
-  rm -f "$GRADIENT_DIR"/gradient-*.png
+  clean_images
   exec swaymsg output "*" background "$color" solid_color
 }
 
@@ -207,19 +302,15 @@ draw_gradient() {
 
   swaymsg "$(IFS=';'; echo "${cmds[*]}")" > /dev/null || return 1
   # Drop the images of earlier colours and output sizes
-  local old kept
-  for old in "$dir"/gradient-*.png; do
-    for kept in "${keep[@]}"; do
-      [[ $old == "$kept" ]] && continue 2
-    done
-    rm -f "$old"
-  done
+  clean_images "${keep[@]}"
 }
 
 # draw_picture <picture>: one picture of a folder or slideshow
 draw_picture() {
+  take_lock
   if [[ -n $1 ]]; then
-    rm -f "$GRADIENT_DIR"/gradient-*.png
+    compose "$1" && return 0
+    clean_images
     sway_path "$1"
     exec swaymsg output "*" background "$sway_name" "$mode" "$color"
   fi
@@ -231,6 +322,7 @@ draw_picture() {
 if [[ ${1-} == --picture ]]; then
   # The pictures of a folder or slideshow, from regolith-wallpaper-cycle
   mode=${2-} color=${3-} secondary=${4-} shading=${5-} source=${6-}
+  placement=${7-}
   while IFS= read -r -d '' picture; do
     ( draw_picture "$picture" ) > /dev/null
     echo
@@ -270,6 +362,34 @@ if [[ ${1-} == --follow-style ]]; then
   exit 0
 fi
 
+if [[ ${1-} == --follow-outputs ]]; then
+  # Draw the background again whenever the outputs change, for as long as
+  # this sway runs: sway reports each change of an output with an "output"
+  # event. A burst of events is one change, and events that leave the layout
+  # as it was (as from a reload, or from setting the background) draw
+  # nothing. There is one watcher per sway: another one for the same sway,
+  # as from each reload, ends at once. The watcher ends when sway's socket
+  # closes.
+  lock=${XDG_RUNTIME_DIR:-/tmp}/regolith-swaybg-follow-outputs.${SWAYSOCK##*/}
+  exec {lock_fd}> "$lock" && flock -n "$lock_fd" || exit 0
+  self=${BASH_SOURCE[0]}
+  [[ $self == /* ]] || self=$PWD/$self
+  exec {events}< <(exec swaymsg -t subscribe -m '["output"]' 2> /dev/null {lock_fd}>&-)
+  ipc=$!
+  trap 'kill "$ipc" 2> /dev/null; wait "$ipc" 2> /dev/null; rm -f "$lock"; exit 0' TERM INT HUP
+  drawn=$(layout)
+  while read -r -u "$events" _; do
+    while read -r -t 0.3 -u "$events" _; do :; done
+    current=$(layout) || break
+    [[ $current == "$drawn" ]] && continue
+    drawn=$current
+    "$BASH" "$self" {lock_fd}>&- {events}<&- > /dev/null
+  done
+  wait "$ipc" 2> /dev/null
+  rm -f "$lock"
+  exit 0
+fi
+
 wallpaper=$(resource regolith.wallpaper.file)
 options=$(resource regolith.wallpaper.options)
 mode=$(resource regolith.wallpaper.mode)
@@ -283,6 +403,10 @@ if [[ -z $wallpaper && -z $primary ]]; then
   exit 0
 fi
 
+# placement: how the picture is laid out, when picture-options decide it:
+# the swaybg mode, or span (drawn through images made for each output, with
+# fill for a swaybg that draws the picture itself)
+placement=
 if [[ -z $mode ]]; then
   case $options in
     wallpaper) mode=tile ;;
@@ -292,6 +416,8 @@ if [[ -z $mode ]]; then
     none) mode=fill; wallpaper= ;;
     *) mode=fill ;;
   esac
+  placement=$mode
+  [[ $options == spanned ]] && placement=span
 fi
 
 color="#000000"
@@ -329,20 +455,24 @@ fi
 
 # From here on the background is drawn once: no folder or slideshow moves it
 cycle stop sway
+take_lock
 
 if [[ -z $wallpaper ]]; then
   draw_colours
 fi
 
-rm -f "$GRADIENT_DIR"/gradient-*.png
 if [[ $xml == background || $xml == wallpapers ]]; then
   # The largest size of a wallpaper list, if there is an image at all
   image_path=$(xmllint "$wallpaper" --xpath "string(*//size[last()]/text())")
   [[ -n $image_path ]] || image_path=$(xmllint "$wallpaper" --xpath "normalize-space((//static/file)[1])")
   if [[ -z $image_path ]]; then
+    clean_images
     warn "regolith.wallpaper.file: no image in '$wallpaper'"
     exec swaymsg output "*" background "$color" solid_color
   fi
+  # The size for the screen (spanned) or for each output, in the images
+  compose "$image_path" "$wallpaper" && exit 0
+  clean_images
   sway_path "$image_path"
   swaymsg output "*" background "$sway_name" "$mode" "$color"
   while read -r name width height; do
@@ -354,6 +484,8 @@ if [[ $xml == background || $xml == wallpapers ]]; then
     fi
   done < <(swaymsg -t get_outputs | jq -r '.[] | select(.active) | "\(.name) \(.current_mode.width) \(.current_mode.height)"')
 else
+  compose "$wallpaper" && exit 0
+  clean_images
   sway_path "$wallpaper"
   exec swaymsg output "*" background "$sway_name" "$mode" "$color"
 fi
