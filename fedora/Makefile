@@ -309,6 +309,8 @@ install-regolith-sway-screensharing: install-stage
 install-regolith-sway-gsd: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/sway/config.d"
 	$(CP) usr/share/regolith/sway/config.d/81_gsd_integrations "$(DESTDIR)/usr/share/regolith/sway/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/bin"
+	$(CP) scripts/regolith-sway-kanshi-reload "$(DESTDIR)/usr/bin/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-sway-media-keys

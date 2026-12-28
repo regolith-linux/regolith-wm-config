@@ -466,6 +466,7 @@ Configuration for screensharing
 Summary:        Configuration for providing functionality equivalent
 BuildArch:      noarch
 Requires:       glib2
+Requires:       procps-ng
 Requires:       regolith-inputd >= 0.3.0
 Requires:       regolith-powerd >= 0.3.0
 Requires:       regolith-displayd >= 0.3.0
@@ -916,6 +917,7 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
+/usr/bin/regolith-sway-kanshi-reload
 /usr/share/regolith/sway/config.d/81_gsd_integrations
 
 %files -n regolith-sway-media-keys
