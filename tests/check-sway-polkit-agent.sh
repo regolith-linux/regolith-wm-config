@@ -1,6 +1,7 @@
 #!/bin/bash
 # Check the sway session's polkit agent: both polkit partials start the
-# regolith-sway-polkit-agent user service, both polkit packages ship it,
+# regolith-sway-polkit-agent user service (and, in a standalone session, the
+# program the service runs, without the service), both polkit packages ship it,
 # systemd accepts the unit (with and without the XWayland drop-in), and which
 # agent regolith-sway-polkit-agent starts for each distribution's layout. The
 # agent paths are moved under a scratch folder in a copy of the script. Run
@@ -21,14 +22,52 @@ fail() { echo "FAIL: $1" >&2; status=1; }
 
 # -- the partials and the packages
 
-START="exec systemctl --user start $UNIT_NAME"
+# Each partial's exec commands, run by sh as sway runs them, with stand-ins
+# for systemctl and the agent on PATH that print what they were given: a
+# session started by systemd starts the user service; a standalone session
+# (REGOLITH_SESSION_MODE=standalone) leaves the user's service manager alone
+# and runs the program that the unit's ExecStart names, with the drop-in's
+# environment for regolith-sway-polkit-xwayland.
+AGENT=$(sed -n 's|^ExecStart=||p' "$UNIT")
+AGENT_NAME=${AGENT##*/}
+mkdir -p "$WORK/partial-bin"
+cat > "$WORK/partial-bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*"
+EOF
+cat > "$WORK/partial-bin/$AGENT_NAME" <<'EOF'
+#!/bin/sh
+echo "agent GDK_BACKEND=${GDK_BACKEND-} $*"
+EOF
+chmod +x "$WORK/partial-bin"/*
+run_partial() { # PARTIAL MODE
+    local cmd
+    grep '^exec ' "$SWAY/$1" | while IFS= read -r cmd; do
+        env -i PATH="$WORK/partial-bin:/usr/bin:/bin" ${2:+REGOLITH_SESSION_MODE=$2} \
+            /bin/sh -c "${cmd#exec }"
+    done
+}
 for partial in 85_polkit 85_polkit_xwayland; do
-    if [ "$(grep -v '^[[:space:]]*\(#\|$\)' "$SWAY/$partial")" = "$START" ]; then
+    if [ "$partial" = 85_polkit_xwayland ]; then backend=x11; else backend=; fi
+    if [ "$(run_partial "$partial" "")" = "systemctl --user start $UNIT_NAME" ]; then
         pass "$partial starts the agent's user service"
     else
-        fail "$partial: expected only \"$START\", found: $(cat "$SWAY/$partial")"
+        fail "$partial: expected \"systemctl --user start $UNIT_NAME\", got: $(run_partial "$partial" "")"
+    fi
+    if [ "$(run_partial "$partial" standalone)" = "agent GDK_BACKEND=$backend " ]; then
+        pass "$partial in a standalone session: $AGENT_NAME${backend:+ with GDK_BACKEND=$backend}, no service"
+    else
+        fail "$partial in a standalone session: expected only $AGENT_NAME${backend:+ with GDK_BACKEND=$backend}, got: $(run_partial "$partial" standalone)"
+    fi
+    if grep -v '^[[:space:]]*\(#\|$\)' "$SWAY/$partial" | grep -qv '^exec '; then
+        fail "$partial: only exec lines expected: $(cat "$SWAY/$partial")"
     fi
 done
+if [ "$AGENT" = "/usr/bin/$AGENT_NAME" ]; then
+    pass "a standalone session's agent is the unit's ExecStart, in /usr/bin"
+else
+    fail "the unit's ExecStart is $AGENT, not in /usr/bin where a session's PATH finds it"
+fi
 for package in regolith-sway-polkit regolith-sway-polkit-xwayland; do
     for line in "usr/lib/systemd/user/$UNIT_NAME" \
                 "scripts/regolith-sway-polkit-agent[[:space:]]+usr/bin"; do

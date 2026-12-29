@@ -5,6 +5,8 @@
 # the user's systemd service manager and to gnome-session:
 #
 #  - systemctl and systemd-notify on PATH, recording their arguments;
+#  - regolith-sway-polkit-agent on PATH, recording that it ran and its
+#    GDK_BACKEND (a standalone sway session runs it without its service);
 #  - dbus-update-activation-environment on PATH, recording its arguments
 #    and then running the real one;
 #  - org.freedesktop.systemd1 and org.gnome.SessionManager on the session's
@@ -18,8 +20,11 @@
 # (with and without NOTIFY_SOCKET). The first two must make exactly the
 # calls they made before standalone mode existed. A standalone session must
 # make none: it only updates the activation environment of its own bus,
-# which a D-Bus activated probe on that bus reads back, and on a sway reload
-# it signals only the kanshi of its own display.
+# which a D-Bus activated probe on that bus reads back, runs the sway polkit
+# agent itself, and on a sway reload signals only the kanshi of its own
+# display. Where regolith-i3-compositor and a regolith-compositor-picom-glx
+# with the user service are installed, the i3 cases check picom's service
+# calls too (none in a standalone session).
 
 set -u
 
@@ -212,6 +217,10 @@ write_fixture() {
 echo "$tool \$*" >> "\$RECORD"
 EOF
     done
+    cat > "$dir/bin/regolith-sway-polkit-agent" <<'EOF'
+#!/bin/sh
+echo "regolith-sway-polkit-agent GDK_BACKEND=${GDK_BACKEND-}" >> "$RECORD"
+EOF
     cat > "$dir/bin/dbus-update-activation-environment" <<'EOF'
 #!/bin/sh
 echo "dbus-update-activation-environment $*" >> "$RECORD"
@@ -312,6 +321,18 @@ GLib.MainLoop().run()
 EOF
 }
 
+SWAY_PARTIALS=/usr/share/regolith/sway/config.d
+I3_PARTIALS=/usr/share/regolith/i3/config.d
+COMPOSITOR_INIT=/usr/share/regolith-compositor/init
+PICOM_UNIT=regolith-compositor-picom.service
+
+# The i3 compositor partial starts the installed provider's init; picom's
+# runs picom in its user service (the stand-in systemctl has the unit)
+picom_service() {
+    [ -e "$I3_PARTIALS/80_compositor" ] && [ -r "$COMPOSITOR_INIT" ] \
+        && grep -qF "UNIT=$PICOM_UNIT" "$COMPOSITOR_INIT"
+}
+
 expected() {
     local wm=$1 mode=$2
     if [ "$wm" = i3 ]; then
@@ -320,6 +341,12 @@ expected() {
                 echo "dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP DISPLAY I3SOCK"
                 echo "systemctl --user import-environment XDG_CURRENT_DESKTOP DISPLAY I3SOCK"
                 echo "systemd1 SetEnvironment DISPLAY I3SOCK XDG_CURRENT_DESKTOP"
+                if picom_service; then
+                    echo "systemctl --user cat $PICOM_UNIT"
+                    echo "systemctl --user stop $PICOM_UNIT"
+                    echo "systemctl --user reset-failed $PICOM_UNIT"
+                    echo "systemctl --user start $PICOM_UNIT"
+                fi
                 if [ "$mode" = systemd ]; then
                     echo "systemd-notify --ready"
                 else
@@ -342,6 +369,9 @@ expected() {
                 echo "systemctl --user start gnome-session-x11-services-ready.target"
                 echo "systemctl start --user xdg-desktop-portal.service"
                 echo "systemd1 SetEnvironment DISPLAY I3SOCK SWAYSOCK WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
+                if [ -e "$SWAY_PARTIALS/85_polkit" ] || [ -e "$SWAY_PARTIALS/85_polkit_xwayland" ]; then
+                    echo "systemctl --user start regolith-sway-polkit-agent.service"
+                fi
                 if [ "$mode" = systemd ]; then
                     echo "systemd-notify --ready"
                 else
@@ -352,6 +382,11 @@ expected() {
                 ;;
             standalone*)
                 echo "dbus-update-activation-environment XDG_CURRENT_DESKTOP DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK"
+                if [ -e "$SWAY_PARTIALS/85_polkit" ]; then
+                    echo "regolith-sway-polkit-agent GDK_BACKEND="
+                elif [ -e "$SWAY_PARTIALS/85_polkit_xwayland" ]; then
+                    echo "regolith-sway-polkit-agent GDK_BACKEND=x11"
+                fi
                 echo "--- reload"
                 echo "kanshi this-session SIGHUP"
                 ;;
@@ -374,7 +409,7 @@ failures=0
 # cases still run.
 wms="i3"
 sway_check_dir=$(mktemp -d)
-if [ ! -e /usr/share/regolith/sway/config.d/81_gsd_integrations ]; then
+if [ ! -e "$SWAY_PARTIALS/81_gsd_integrations" ]; then
     # regolith-sway-gsd is not installable on some releases (it needs newer
     # powerd, inputd and displayd than their archives carry)
     log "SKIP sway: regolith-sway-gsd is not installed here"

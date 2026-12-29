@@ -1,1 +1,6 @@
-exec systemctl --user start regolith-sway-polkit-agent.service
+# Start the MATE polkit agent in its user service, which starts it again
+# after a crash. A standalone session (REGOLITH_SESSION_MODE=standalone, see
+# regolith-sway-publish-display-env) leaves the user's service manager alone
+# and runs the program the service runs itself, for the session's lifetime.
+exec [ "${REGOLITH_SESSION_MODE-}" = standalone ] || systemctl --user start regolith-sway-polkit-agent.service
+exec [ "${REGOLITH_SESSION_MODE-}" != standalone ] || exec regolith-sway-polkit-agent
