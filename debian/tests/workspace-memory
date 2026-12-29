@@ -3,7 +3,10 @@
 # Runs i3 on a dummy X server with two outputs, starts
 # regolith-i3-workspace-memory against it, turns the second output off and on
 # again and checks that its workspace comes back, also after `i3-msg restart`,
-# and that the focus returns to the window that had it.
+# and that the focus returns to the window that had it. Then a third output
+# with the second one's exact EDID (two monitors of the same model with the
+# same serial) appears, leaves and comes back, which must not disturb the
+# second output.
 
 import os
 import subprocess
@@ -118,6 +121,53 @@ def check_cycle(i3, window):
         sys.exit(f"FAIL: unexpected workspaces {names}")
 
 
+def shown_on(i3, output):
+    for ws in i3.get_workspaces():
+        if ws.output == output and ws.visible:
+            return ws.name
+    return None
+
+
+def check_twin(dpy, i3):
+    """DUMMY2, with DUMMY1's EDID, comes, goes and comes back.
+
+    DUMMY1 must keep its workspaces and keep showing the one the user chose,
+    and DUMMY2 must get its own workspace back.
+    """
+    i3.command("focus output DUMMY1")
+    open_window(dpy, i3, "4")
+    xrandr("--output", "DUMMY2", "--mode", MODE, "--right-of", "DUMMY1")
+    wait_for("DUMMY2 to appear", lambda: any(
+        output.name == "DUMMY2" and output.active
+        for output in i3.get_outputs()))
+    i3.command("focus output DUMMY2")
+    open_window(dpy, i3, "3")
+    i3.command("workspace 2")
+    i3.command("focus output DUMMY0")
+    time.sleep(1)
+
+    def check_dummy1(when):
+        placement = {ws: output_of(i3, ws) for ws in ("2", "4")}
+        if placement != {"2": "DUMMY1", "4": "DUMMY1"}:
+            sys.exit(f"FAIL: {when}, workspaces moved: {placement}")
+        if shown_on(i3, "DUMMY1") != "2":
+            sys.exit(f"FAIL: {when}, DUMMY1 shows workspace "
+                     f"{shown_on(i3, 'DUMMY1')} instead of 2")
+
+    xrandr("--output", "DUMMY2", "--off")
+    wait_for("workspace 3 to move to DUMMY0",
+             lambda: output_of(i3, "3") == "DUMMY0")
+    time.sleep(1)
+    check_dummy1("after its twin left")
+    xrandr("--output", "DUMMY2", "--mode", MODE, "--right-of", "DUMMY1")
+    wait_for("workspace 3 to return to DUMMY2",
+             lambda: output_of(i3, "3") == "DUMMY2")
+    wait_for("workspace 3 to be shown on DUMMY2",
+             lambda: shown_on(i3, "DUMMY2") == "3")
+    time.sleep(1)
+    check_dummy1("after its twin came back")
+
+
 def main():
     tmp = os.environ.get("AUTOPKGTEST_TMP") or tempfile.mkdtemp()
     conf = os.path.join(tmp, "xorg.conf")
@@ -151,10 +201,16 @@ def main():
             print("SKIP: the dummy X driver has no RandR outputs")
             sys.exit(77)
         xrandr("--addmode", "DUMMY1", MODE)
+        xrandr("--addmode", "DUMMY2", MODE)
         xrandr("--output", "DUMMY0", "--mode", MODE)
         xrandr("--output", "DUMMY1", "--mode", MODE, "--right-of", "DUMMY0")
+        xrandr("--output", "DUMMY2", "--mode", MODE, "--right-of", "DUMMY1")
         dpy = xdisplay.Display()
-        set_edids(dpy, {"DUMMY0": make_edid(1, 1), "DUMMY1": make_edid(1, 2)})
+        # DUMMY2 is DUMMY1's twin. An EDID set on an output only sticks
+        # while the output is on; it stays when the output goes off.
+        set_edids(dpy, {"DUMMY0": make_edid(1, 1), "DUMMY1": make_edid(1, 2),
+                        "DUMMY2": make_edid(1, 2)})
+        xrandr("--output", "DUMMY2", "--off")
 
         procs.insert(0, subprocess.Popen(
             ["i3", "-c", os.path.join(tmp, "i3.conf")],
@@ -187,6 +243,9 @@ def main():
         window = open_window(dpy, i3, "2")
         check_cycle(i3, window)
         print("PASS: focus returns to the window focused last")
+
+        check_twin(dpy, i3)
+        print("PASS: a monitor with the same EDID leaves its twin alone")
 
         i3.command("exit")
         try:
