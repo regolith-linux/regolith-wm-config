@@ -31,7 +31,10 @@ printf '%s\n' "$provider" > "$STATE"
 [ -n "$previous" ] && [ "$previous" != "$provider" ] || exit 0
 
 case $previous in
-  picom) systemctl --user stop regolith-compositor-picom.service 2> /dev/null ;;
+  # A standalone session (REGOLITH_SESSION_MODE=standalone) runs picom
+  # without the user service, which belongs to the user's other session
+  picom) [ "${REGOLITH_SESSION_MODE-}" = standalone ] \
+           || systemctl --user stop regolith-compositor-picom.service 2> /dev/null ;;
   compton | xcompmgr) ;;
   *) exit 0 ;;
 esac

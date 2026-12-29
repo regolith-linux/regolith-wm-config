@@ -1,1 +1,7 @@
-exec systemctl --user start regolith-sway-polkit-agent.service
+# Start the MATE polkit agent in its user service, which starts it again
+# after a crash; the service's xwayland.conf drop-in draws its dialog through
+# XWayland. A standalone session (REGOLITH_SESSION_MODE=standalone, see
+# regolith-sway-publish-display-env) leaves the user's service manager alone
+# and runs the program the service runs itself, with the drop-in's setting.
+exec [ "${REGOLITH_SESSION_MODE-}" = standalone ] || systemctl --user start regolith-sway-polkit-agent.service
+exec [ "${REGOLITH_SESSION_MODE-}" != standalone ] || exec env GDK_BACKEND=x11 regolith-sway-polkit-agent

@@ -94,6 +94,15 @@ step "a session started before this version (package name kept): stops nothing" 
 step "the switch after that is seen: stops xcompmgr" picom \
     "pkill -x -U 1000 xcompmgr"
 
+# A standalone session (REGOLITH_SESSION_MODE=standalone) leaves the user's
+# service manager, which belongs to the user's other session, alone
+rm -f "$XDG_RUNTIME_DIR"/*
+export REGOLITH_SESSION_MODE=standalone
+step "standalone session, first start with picom: stops nothing" picom
+step "standalone session, picom replaced by xcompmgr: stops picom, not the user service" xcompmgr \
+    "pkill -x -U 1000 picom"
+unset REGOLITH_SESSION_MODE
+
 unset XDG_RUNTIME_DIR
 step "no XDG_RUNTIME_DIR: stops nothing" none
 
