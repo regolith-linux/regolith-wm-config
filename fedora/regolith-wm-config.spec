@@ -26,6 +26,7 @@ BuildRequires:  jq
 BuildRequires:  xkeyboard-config
 BuildRequires:  libxml2
 BuildRequires:  python3-devel
+BuildRequires:  python3-cairo
 BuildRequires:  python3-gobject
 BuildRequires:  systemd
 
@@ -118,8 +119,11 @@ Basic UI configuration for sway based on Regolith's default style.
 %package -n regolith-i3-session
 Summary:        Regolith Desktop i3 session keybindings
 BuildArch:      noarch
+Requires:       (gtk3 and gobject-introspection)
 Requires:       glib2
 Requires:       libnotify
+Requires:       python3
+Requires:       python3-gobject
 Requires:       regolith-wm-config
 Requires:       slop
 Requires:       xclip
@@ -646,7 +650,14 @@ Keybindings to cycle between keyboard layotus
 Summary:        Enable window and screen captures
 BuildArch:      noarch
 Requires:       regolith-wm-config
+Requires:       (gtk3 and gobject-introspection)
+Requires:       gtk-layer-shell
+Requires:       grim
 Requires:       grimshot
+Requires:       libnotify
+Requires:       python3
+Requires:       python3-gobject
+Requires:       wl-clipboard
 
 %description -n regolith-sway-grimshot
 Enable window and screen captures
@@ -713,9 +724,11 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/40_default-style
 
 %files -n regolith-i3-session
+%dir /usr/lib/regolith
 %dir /usr/share/regolith
 %dir /usr/share/regolith/i3
 %dir /usr/share/regolith/i3/config.d
+/usr/lib/regolith/i3
 /usr/bin/regolith-i3-screenshot
 /usr/share/regolith/i3/config.d/30_keyboard_layout
 /usr/share/regolith/i3/config.d/55_session_keybindings
@@ -1018,9 +1031,11 @@ make -f fedora/Makefile check
 /usr/share/regolith/sway/config.d/30_keyboard_layout
 
 %files -n regolith-sway-grimshot
+%dir /usr/lib/regolith
 %dir /usr/share/regolith
 %dir /usr/share/regolith/sway
 %dir /usr/share/regolith/sway/config.d
+/usr/lib/regolith/sway
 /usr/share/regolith/sway/config.d/80_grimshot
 
 %files -n regolith-wm-quick-toggles
