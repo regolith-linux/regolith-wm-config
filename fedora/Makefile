@@ -31,6 +31,7 @@ check:
 	bash tests/check-quick-toggles.sh
 	bash tests/check-sway-gtklock.sh
 	bash tests/check-i3-touchpad-gestures.sh
+	bash tests/check-i3-hide-pointer.sh
 	bash tests/check-sway-screenshot-keys.sh
 	bash tests/check-i3-screenshot.sh
 	bash tests/check-sway-gsd-keys.sh
@@ -151,6 +152,8 @@ install-regolith-i3-compositor: install-stage
 install-regolith-i3-unclutter: install-stage
 	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/i3/config.d"
 	$(CP) usr/share/regolith/i3/config.d/86_unclutter "$(DESTDIR)/usr/share/regolith/i3/config.d/"
+	$(INSTALL) -d "$(DESTDIR)/usr/share/regolith/rwm/conf.d"
+	$(CP) usr/share/regolith/rwm/conf.d/86_unclutter.toml "$(DESTDIR)/usr/share/regolith/rwm/conf.d/"
 	@$(MAKE) -f fedora/Makefile post-install
 
 .PHONY: install-regolith-i3-touchpad-gestures
