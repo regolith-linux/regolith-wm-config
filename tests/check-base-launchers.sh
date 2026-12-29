@@ -2,7 +2,9 @@
 # Check the terminal that Super+Enter runs (common/config.d/15_base_launchers).
 # debian/rules picks it when the package is built, from the release in
 # debian/changelog: xdg-terminal-exec, or x-terminal-emulator for Debian
-# bookworm and Ubuntu jammy, which have no xdg-terminal-exec package. For each
+# bookworm and Ubuntu jammy, which have no xdg-terminal-exec package, and for
+# Ubuntu noble, whose 2023 xdg-terminal-exec snapshot falls back to xterm
+# instead of the default terminal. For each
 # release, write the terminal into a copy of the partial as the package build
 # does, then run the Super+Enter command line as i3 and sway do (/bin/sh -c)
 # against a stand-in systemd-run. Run from the top of the source tree
@@ -72,7 +74,7 @@ check bookworm x-terminal-emulator
 check jammy x-terminal-emulator
 check trixie xdg-terminal-exec
 check testing xdg-terminal-exec
-check noble xdg-terminal-exec
+check noble x-terminal-emulator
 check questing xdg-terminal-exec
 check resolute xdg-terminal-exec
 
