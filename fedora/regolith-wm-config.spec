@@ -64,6 +64,7 @@ Recommends:     regolith-i3-touchpad-gestures
 Recommends:     regolith-i3-workspace-memory
 Recommends:     regolith-i3-unclutter
 Suggests:       regolith-wm-display-keys
+Suggests:       regolith-wm-media-switch
 Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-i3-root-config
@@ -96,6 +97,7 @@ Recommends:     regolith-sway-touchpad-gestures
 Recommends:     regolith-sway-unclutter
 Recommends:     regolith-wm-screen-recording
 Suggests:       regolith-wm-display-keys
+Suggests:       regolith-wm-media-switch
 Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-sway-root-config
@@ -691,6 +693,21 @@ of these keys. To enable them, install the package
 (dnf install regolith-wm-display-keys) and reload the window manager
 config or log in again.
 
+%package -n regolith-wm-media-switch
+Summary:        Sound device and media player keys for i3 and sway
+BuildArch:      noarch
+Requires:       glib2
+Requires:       playerctl
+Requires:       pulseaudio-utils >= 16.0
+Requires:       python3
+Requires:       python3-gobject
+Requires:       regolith-wm-config
+
+%description -n regolith-wm-media-switch
+Keybindings that switch the sound output, the sound input and the media
+player the player keys act on, each confirmed with a notification, and the
+player keys of the i3 session.
+
 %prep
 %autosetup -n %{name}-%{version}
 
@@ -1066,6 +1083,16 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/common/config.d
 /usr/bin/regolith-display-key
 /usr/share/regolith/common/config.d/66_display_keys
+
+%files -n regolith-wm-media-switch
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
+/usr/bin/regolith-media-switch
+/usr/share/regolith/common/config.d/65_media_switch
+/usr/share/regolith/i3/config.d/65_media_keybindings
 
 %changelog
 * Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
