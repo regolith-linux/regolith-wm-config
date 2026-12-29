@@ -688,7 +688,7 @@ through the display configuration service Settings uses.
 
 The root configs only suggest this package, so a default install has none
 of these keys. To enable them, install the package
-(apt install regolith-wm-display-keys) and reload the window manager
+(dnf install regolith-wm-display-keys) and reload the window manager
 config or log in again.
 
 %prep
