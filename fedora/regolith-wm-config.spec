@@ -63,6 +63,7 @@ Recommends:     regolith-i3-session
 Recommends:     regolith-i3-touchpad-gestures
 Recommends:     regolith-i3-workspace-memory
 Recommends:     regolith-i3-unclutter
+Suggests:       regolith-wm-display-keys
 Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-i3-root-config
@@ -94,6 +95,7 @@ Recommends:     regolith-sway-session
 Recommends:     regolith-sway-touchpad-gestures
 Recommends:     regolith-sway-unclutter
 Recommends:     regolith-wm-screen-recording
+Suggests:       regolith-wm-display-keys
 Suggests:       regolith-wm-workspace-step
 
 %description -n regolith-sway-root-config
@@ -670,6 +672,25 @@ Conflicts:      regolith-powerd < 0.8.0
 Keybindings that switch stay awake, the touchpad and Night Light, and in
 sway the keyboard backlight.
 
+%package -n regolith-wm-display-keys
+Summary:        Display keys for i3 and sway
+BuildArch:      noarch
+Requires:       regolith-wm-config
+Requires:       python3
+Requires:       python3-gobject
+Recommends:     upower
+
+%description -n regolith-wm-display-keys
+Keybindings that switch the laptop display off and back on while other
+screens are connected, that step the scale of the focused screen, and that
+cycle the display layout (mirror, join, external only, built-in only),
+through the display configuration service Settings uses.
+
+The root configs only suggest this package, so a default install has none
+of these keys. To enable them, install the package
+(dnf install regolith-wm-display-keys) and reload the window manager
+config or log in again.
+
 %prep
 %autosetup -n %{name}-%{version}
 
@@ -766,8 +787,10 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/i3
 %dir /usr/share/regolith/i3/config.d
-/usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
 /usr/share/regolith/i3/config.d/86_unclutter
+/usr/share/regolith/rwm/conf.d/86_unclutter.toml
 
 %files -n regolith-i3-touchpad-gestures
 %dir /usr/share/regolith
@@ -902,8 +925,10 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith
 %dir /usr/share/regolith/common
 %dir /usr/share/regolith/common/config.d
-/usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
 /usr/share/regolith/common/config.d/30_navigation_workspace_step
+/usr/share/regolith/rwm/conf.d/30_navigation_workspace_step.toml
 
 %files -n regolith-sway-dbus-activation
 %dir /usr/share/regolith
@@ -1034,6 +1059,13 @@ make -f fedora/Makefile check
 /usr/lib/regolith/regolith_osd.py
 /usr/share/regolith/common/config.d/65_quick_toggles
 /usr/share/regolith/sway/config.d/66_keyboard_backlight
+
+%files -n regolith-wm-display-keys
+%dir /usr/share/regolith
+%dir /usr/share/regolith/common
+%dir /usr/share/regolith/common/config.d
+/usr/bin/regolith-display-key
+/usr/share/regolith/common/config.d/66_display_keys
 
 %changelog
 * Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1
