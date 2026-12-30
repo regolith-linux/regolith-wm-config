@@ -1,3 +1,69 @@
+regolith-wm-config (4.14.0) jammy; urgency=medium
+
+  [ Carlos Fernandez Sanz ]
+  * fix(debian): prefer mate-polkit for regolith-wm-networkmanager's polkit agent
+
+  [ Joseph Moon ]
+  * fedora: add generated Makefile with DESTDIR-aware install targets
+  * fix(launchers): default the terminal to xdg-terminal-exec on Fedora
+  * fedora: add generated RPM spec and COPR build entry point
+  * fix(i3): lock the screen through gdbus, not dbus-send
+  * fix: record the screen where libopenh264 is Fedora's noopenh264 stub
+
+  [ rego-port-bot ]
+  * feat: record the screen from the keyboard in both sessions
+  * feat: name workspaces after their apps as an option, and use childe in i3
+  * feat: let a user partial replace or switch off a shipped one, in both sessions
+  * fix(launchers): open a new terminal window with Super+Enter on every distro
+  * test(launchers): check the default terminal with and without xdg-terminal-exec
+  * feat(sway): give the lock screen the X11 unlock dialog's PAM conversation
+  * fix(sway): raise the volume above 100 % with Over-Amplification on, as X11 does
+  * fix(sway): start the polkit agent where each distribution installs it
+  * fix(sway): show the lock-screen clock as Settings > Date & Time says, as X11 does
+  * fix: quote the sway partials include so sway before 1.11 loads it
+  * test(sway): build the gtklock config reader when the package build didn't
+  * feat: add keys that switch the laptop panel, step the display scale and cycle the display layout
+  * fix: offer mirror when the display service does not report supports-mirroring
+  * fix(debian): make the display keys opt-in
+  * fix: record the screen where ffmpeg has no libx264, as on Fedora
+  * feat(sway): show and switch the keyboard layout on the lock screen, as X11 does
+  * fix(compositor): tell the replaced provider apart without dpkg-query
+  * fix(clamshell): tell battery from AC with systemd-ac-power
+  * fix(sway): skip the im-config default where im-config isn't installed
+  * fix(debian): depend on mate-polkit instead of mate-polkit-bin for the sway agent
+  * fix(partials): pass over rpm's .rpmnew, .rpmsave and .rpmorig remnants like dpkg's
+  * fix(sway): don't refuse an unlock over an account check that gives no reason
+  * fix(clamshell): don't let an unknown or lowercase lid action skip the lid close
+  * feat(partials): switch a binding off in i3 when its key resource is none, as sway does
+  * build(fedora): bring the Fedora packaging up to date with the COPR build
+  * fedora: build with Packit (PR checks, unstable on push, testing on release)
+  * fix(sway): run the polkit agent as a systemd user service
+  * feat(sway): Large Text enlarges window titles and the bar, as in X11
+  * feat(i3): hide the pointer while typing, as the sway session does
+  * feat: let the next and previous workspace keys stop at the ends as an option, in both sessions
+  * fedora: give each rwm drop-in to its own package, and package display-keys
+  * fedora: say dnf, not apt, in the display-keys description
+
+  [ Carlos Fernandez ]
+  * feat: add a one-time conversion that keeps the shortcuts on their US key positions
+  * fix(launchers): pick the default terminal when the package is built
+  * fedora: regenerate packaging from debian/ at upstream main 5feceaa
+  * feat: open a terminal with Ctrl+Alt+T in both sessions unless the desktop has the keys
+  * fix: keep Ctrl+Alt+T bound when the session partials fall back
+  * feat: show the touchpad, Night Light and other setting keys on the OSD, in both sessions
+  * fedora: regenerate packaging from debian/ at upstream main 750e0f4
+  * fedora: regenerate packaging with the updated generator
+  * fedora: regenerate packaging for the carried upstream PRs
+  * fedora: regenerate packaging from debian/ at upstream main 4150fab3
+  * fedora: regenerate packaging from debian/ at upstream main bfb484fd
+
+  [ Ken Gilmer ]
+  * fix: ignore a stale lid close event once the lid is open again
+  * fix: ignore a lid close event while the system is going to sleep
+  * test: cover lid close events that race with a suspend
+
+ -- Regolith Linux <regolith.linux@gmail.com>  Wed, 30 Dec 2026 08:39:03 -0800
+
 regolith-wm-config (4.13.1) jammy; urgency=medium
 
   [ Ken Gilmer ]
