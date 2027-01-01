@@ -51,6 +51,7 @@ Requires:       regolith-wm-config = %{version}-%{release}
 Requires:       regolith-i3-dbus-activation
 Recommends:     regolith-i3-compositor
 Recommends:     regolith-wm-quick-toggles
+Recommends:     regolith-wm-brightness
 Recommends:     regolith-i3-control-center-default
 Recommends:     regolith-i3-wallpaper-folder
 Recommends:     regolith-i3-default-style
@@ -491,6 +492,7 @@ Requires:       playerctl
 Requires:       python3
 Requires:       python3-gobject
 Requires:       regolith-avizo
+Requires:       regolith-wm-brightness
 Requires:       regolith-wm-config
 
 %description -n regolith-sway-media-keys
@@ -690,6 +692,21 @@ The root configs only suggest this package, so a default install has none
 of these keys. To enable them, install the package
 (dnf install regolith-wm-display-keys) and reload the window manager
 config or log in again.
+
+%package -n regolith-wm-brightness
+Summary:        Brightness keys for the focused screen, built-in or external
+BuildArch:      noarch
+Requires:       regolith-wm-config
+Requires:       brightnessctl
+Requires:       rwm >= 0.1.0
+Recommends:     ddcutil
+
+%description -n regolith-wm-brightness
+Keybindings for i3 and sway that change the brightness of the screen with
+the focus, the built-in panel through its backlight or an external screen
+over DDC/CI, and show its new level in the session's on-screen display.
+
+rwm's brightness module does it; this package switches it on.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -1066,6 +1083,15 @@ make -f fedora/Makefile check
 %dir /usr/share/regolith/common/config.d
 /usr/bin/regolith-display-key
 /usr/share/regolith/common/config.d/66_display_keys
+
+%files -n regolith-wm-brightness
+%dir /usr/share/regolith
+%dir /usr/share/regolith/i3
+%dir /usr/share/regolith/i3/config.d
+%dir /usr/share/regolith/rwm
+%dir /usr/share/regolith/rwm/conf.d
+/usr/share/regolith/i3/config.d/65_brightness_keybindings
+/usr/share/regolith/rwm/conf.d/65_brightness_keybindings.toml
 
 %changelog
 * Mon Dec 14 2026 Joseph Moon <joemoonmeta@meta.com> - 4.13.1-1

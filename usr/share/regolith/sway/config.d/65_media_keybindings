@@ -27,10 +27,18 @@ bindsym --locked Ctrl+Alt+XF86AudioRaiseVolume exec regolith-sway-volumectl -u +
 bindsym --locked Ctrl+Alt+XF86AudioLowerVolume exec regolith-sway-volumectl -u - $wm.media.volume.step
 bindsym --locked Alt+XF86AudioMute exec regolith-sway-volumectl %
 
-# Brightness Controls
+# Brightness Controls: rwm's brightness module steps the focused output only,
+# the built-in panel through its backlight or an external screen over DDC/CI,
+# and shows its level with avizo. It is switched on by
+# /usr/share/regolith/rwm/conf.d/65_brightness_keybindings.toml
+# (regolith-wm-brightness), where its ddc_exclude list of screens to leave
+# alone is described, and sees the presses as binding events, so no process
+# starts per press. exec_always, so that a reload starts the daemon if it
+# isn't running; a second daemon exits at once.
+exec_always exec rwm daemon
 set_from_resource $wm.media.brightness.step wm.media.brightness.step 5
-bindsym --locked XF86MonBrightnessUp exec lightctl + $wm.media.brightness.step
-bindsym --locked XF86MonBrightnessDown exec lightctl - $wm.media.brightness.step
+bindsym --locked XF86MonBrightnessUp nop rwm brightness up $wm.media.brightness.step
+bindsym --locked XF86MonBrightnessDown nop rwm brightness down $wm.media.brightness.step
 
 # Eject, battery and airplane mode keys, handled by gnome-settings-daemon in
 # the X11 session: eject a removable drive (on the lock screen too), show the

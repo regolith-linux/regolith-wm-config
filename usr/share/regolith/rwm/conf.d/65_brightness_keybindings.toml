@@ -1,0 +1,16 @@
+# Shipped by regolith-wm-brightness with
+# /usr/share/regolith/i3/config.d/65_brightness_keybindings, and used by the
+# sway session's 65_media_keybindings too; both start the daemon and bind the
+# brightness keys to "nop rwm brightness up|down <wm.media.brightness.step>".
+#
+# To leave screens alone, list their model names or serial numbers, as the
+# Monitor: line of "ddcutil detect --brief" shows them, in a drop-in of your
+# own in ~/.config/regolith/rwm/conf.d, for example 90-brightness.toml:
+#
+#   [brightness]
+#   ddc_exclude = ["DELL U2415", "7MT0186"]
+#
+# To switch the module off for yourself only, put an empty file named
+# 65_brightness_keybindings.toml in ~/.config/regolith/rwm/conf.d.
+[brightness]
+enabled = true
